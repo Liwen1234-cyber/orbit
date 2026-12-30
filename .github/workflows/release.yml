@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v, e.g. 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW="${{ inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          VER="${RAW#v}"
+          TAG="v${VER}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version=${VER} tag=${TAG}"
+
+  build-macos:
+    name: Build macOS universal (.dmg, .zip, CLI)
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      ORBIT_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Orbit.app (universal)
+        run: ./build/build-macos-app.sh
+
+      - name: Package DMG & ZIP
+        run: ./build/package-macos-dmg.sh
+
+      - name: Build standalone CLI binaries
+        run: ./build/build-macos-cli.sh dist/macos-cli
+
+      - name: Archive CLI binaries
+        run: |
+          tar -czf "dist/macos/Orbit-${ORBIT_VERSION}-macos-cli-universal.tar.gz" \
+            -C dist/macos-cli orbit-darwin-arm64 orbit-darwin-amd64 README.txt
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: orbit-macos
+          path: |
+            dist/macos/Orbit-${{ needs.prepare.outputs.version }}-macos-universal.dmg
+            dist/macos/Orbit-${{ needs.prepare.outputs.version }}-macos-universal.zip
+            dist/macos/Orbit-${{ needs.prepare.outputs.version }}-macos-cli-universal.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 (.exe, portable .zip)
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      ORBIT_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install rsrc
+        run: |
+          go install github.com/akavel/rsrc@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build Windows portable package
+        run: ./build/build-windows.sh
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: orbit-windows
+          path: |
+            dist/windows/Orbit-${{ needs.prepare.outputs.version }}-windows-amd64.zip
+            dist/windows/Orbit.exe
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Rename Windows exe with version & generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          VER="${{ needs.prepare.outputs.version }}"
+          if [[ -f Orbit.exe ]]; then
+            mv Orbit.exe "Orbit-${VER}-windows-amd64.exe"
+          fi
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Orbit ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(needs.prepare.outputs.version, '-') }}
+          files: release-assets/*

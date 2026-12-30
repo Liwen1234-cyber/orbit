@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-test:
+    name: Go vet & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go test
+        run: go test -count=1 ./...
+
+      - name: Linux build check
+        run: GOOS=linux GOARCH=amd64 go build ./...
+
+  windows-build:
+    name: Windows x64 build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Generate Windows resource (.syso)
+        run: |
+          go install github.com/akavel/rsrc@latest
+          ico_args=()
+          [[ -f logo.ico ]] && ico_args=(-ico logo.ico)
+          "$(go env GOPATH)/bin/rsrc" -arch amd64 -manifest app.manifest "${ico_args[@]}" -o rsrc_windows_amd64.syso
+
+      - name: Cross-compile Windows GUI & tests
+        run: |
+          GOOS=windows GOARCH=amd64 go build -o /tmp/orbit-check.exe .
+          GOOS=windows GOARCH=amd64 go test -c -o /tmp/orbit-test.exe .
+
+  macos-check:
+    name: macOS Swift & Go check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Type-check SwiftUI app
+        run: swiftc -O -target arm64-apple-macosx13.0 -typecheck $(find macos/Sources -name '*.swift' | sort)
+
+      - name: Build Go engine (darwin arm64 + amd64)
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /tmp/orbit-darwin-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -o /tmp/orbit-darwin-amd64 .

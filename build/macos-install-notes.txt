@@ -1,0 +1,68 @@
+Orbit for macOS 1.0.0（预览版）
+================================
+
+要求：macOS 13 或更高；Apple 芯片与 Intel 芯片均可（通用二进制）。
+
+安装
+----
+把 Orbit 拖进右侧的 Applications（应用程序）文件夹，替换旧版本即可，然后从应用程序文件夹打开。
+
+首次打开被系统拦住怎么办
+------------------------
+这个包是本机自建证书签名、未经 Apple 公证的预览版，Gatekeeper 会提示"无法验证开发者"或"无法打开"。
+
+方式一（推荐）：在"应用程序"里按住 Control 键点 Orbit，选择"打开"，再在弹窗里点"打开"。
+
+方式二（终端）：
+  xattr -dr com.apple.quarantine /Applications/Orbit.app
+
+包里已经带了什么
+----------------
+- mihomo 核心（v1.19.34，通用二进制，arm64 + x86_64）：Contents/Helpers/core/mihomo
+- 规则数据：geosite.dat、geoip.metadb（同上目录）
+
+所以第一次点 Connect 不需要联网下载核心：引擎会把这三份文件复制到
+~/Library/Application Support/Orbit/core，然后直接启动。
+
+系统权限（三次授权分别是干什么的）
+----------------------------------
+1. 本地网络（Local Network）
+   第一次有请求要走局域网时（路由器后台、NAS、本机 dev server），macOS 15 会弹
+   "Orbit 想要查找并连接到本地网络上的设备"。点"允许"。
+   路径：系统设置 → 隐私与安全性 → 本地网络 → 打开 Orbit。
+   如果误点"不允许"，隧道本身还能用，但 192.168.x 之类的内网地址会全部失败。
+   应用里 Session 卡片有一行 "Local network"：每次启动会自己探测一次默认网关，
+   显示 "Local network works: gateway ... answered" 说明放行成功；显示 did not
+   answer 就是被系统拦住了，点旁边的 Check again 或 Open privacy settings。
+   这个应用只主动向外连接、不监听端口，所以不会出现"是否允许接受传入连接"的防火墙弹窗。
+
+2. 管理员授权（只在第一次出现）
+   "Set macOS system proxy after connecting"打开时，连接成功后要为系统代理写配置，
+   必须提权。现在是在 Orbit 自己的窗口里输入一次登录密码：密码存进你的登录钥匙串
+   （条目名 "Orbit administrator password"，服务 com.orbit.desktop.sudo），之后连接、
+   断开、退出都不会再问。设置页里有"Forget saved administrator password"可以删掉它，
+   删除后下一次连接会再问一次。改过登录密码的话，Orbit 会自动发现并清掉这条旧密码。
+
+3. 不需要屏幕录制、辅助功能、完全磁盘访问等权限。
+
+内网地址不会被走隧道
+--------------------
+设置系统代理时，Orbit 会保留你原有的 bypass 列表，并补上
+localhost、127.0.0.1、::1、*.local、10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、
+169.254.0.0/16、100.64.0.0/10。
+所以路由器、NAS、打印机、局域网开发服务器始终直连，只有公网流量进隧道；
+断开时会把这几个服务的 bypass 列表还原成连接前的样子。
+
+系统代理与退出
+--------------
+连接成功后，如果打开了"Set macOS system proxy after connecting"，Orbit 会为已启用的网络服务设置 HTTP/HTTPS/SOCKS 代理，此时 macOS 会弹出管理员授权，需要输入本机密码。
+
+- 正常退出（Cmd+Q、关闭窗口后退出应用）会先恢复它自己改过的代理条目，再停止隧道。
+- 强制退出（活动监视器"强制退出"、kill -9）或直接重启电脑时来不及清理，系统代理可能仍指向已停止的本地端口；下次打开 Orbit 会自动检测并恢复。
+- 如果本机已有别的代理客户端占用了系统代理（例如 127.0.0.1:10808）或启用了 PAC，Orbit 不会覆盖它们，连接会提示"proxy setup needs attention"。这时请在设置里关闭"Set macOS system proxy"，改由需要的 App 手动指向 127.0.0.1:7890。
+
+注意
+----
+- 本构建只设置 macOS 的 HTTP/HTTPS/SOCKS 系统代理，不安装 Network Extension，也不做整机 TUN 路由；不读取系统代理的 App 不在覆盖范围内。
+- VPN Gate 中继是志愿者提供的公共服务器，不要用它传敏感流量。
+- 正式对外分发需要 Developer ID 签名 + Apple 公证，这一版没有。
