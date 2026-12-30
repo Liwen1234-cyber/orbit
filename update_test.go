@@ -8,21 +8,53 @@ import (
 	"testing"
 )
 
-// updateAsset must find the portable ZIP no matter what else a release carries.
+// updateAssetFor must pick the archive for the target OS when a release carries
+// both macOS and Windows ZIPs.
 func TestUpdateAssetPick(t *testing.T) {
 	rel := &releaseInfo{Tag: "v1.2.3", Assets: []releaseAsset{
 		{Name: "notes.txt", URL: "x"},
+		{Name: "Orbit-1.2.3-macos-universal.zip", URL: "https://example/Orbit-1.2.3-macos-universal.zip"},
+		{Name: "Orbit-1.2.3-windows-amd64.zip", URL: "https://example/Orbit-1.2.3-windows-amd64.zip"},
+	}}
+	if a, ok := updateAssetFor(rel, "windows"); !ok || a.Name != "Orbit-1.2.3-windows-amd64.zip" {
+		t.Fatalf("windows picked %+v ok=%v", a, ok)
+	}
+	if a, ok := updateAssetFor(rel, "darwin"); !ok || a.Name != "Orbit-1.2.3-macos-universal.zip" {
+		t.Fatalf("darwin picked %+v ok=%v", a, ok)
+	}
+	legacy := &releaseInfo{Tag: "v1.2.3", Assets: []releaseAsset{
 		{Name: "XEHN.1.2.3.zip", URL: "https://example/XEHN.1.2.3.zip"},
 	}}
-	a, ok := updateAsset(rel)
-	if !ok || a.Name != "XEHN.1.2.3.zip" {
-		t.Fatalf("picked %+v ok=%v", a, ok)
+	if a, ok := updateAssetFor(legacy, "windows"); !ok || a.Name != "XEHN.1.2.3.zip" {
+		t.Fatalf("legacy windows picked %+v ok=%v", a, ok)
+	}
+	if _, ok := updateAssetFor(&releaseInfo{Tag: "v1.2.3", Assets: []releaseAsset{
+		{Name: "Orbit-1.2.3-macos-universal.zip", URL: "https://example/mac.zip"},
+	}}, "windows"); ok {
+		t.Fatal("windows must not pick a macOS archive")
 	}
 	if rel.Version() != "1.2.3" {
 		t.Fatalf("version = %q", rel.Version())
 	}
 	if _, ok := updateAsset(&releaseInfo{Tag: "v9"}); ok {
 		t.Fatal("a release without a zip must not be installable")
+	}
+}
+
+func TestParseSHA256Sums(t *testing.T) {
+	sum := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	txt := sum + "  Orbit-1.0.0-windows-amd64.zip\n" +
+		"deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef *Orbit-1.0.0-macos-universal.zip\n"
+	got, ok := parseSHA256Sums(txt, "Orbit-1.0.0-windows-amd64.zip")
+	if !ok || got != sum {
+		t.Fatalf("got %q ok=%v", got, ok)
+	}
+	got, ok = parseSHA256Sums(txt, "orbit-1.0.0-macos-universal.zip")
+	if !ok || got != "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef" {
+		t.Fatalf("got %q ok=%v", got, ok)
+	}
+	if _, ok := parseSHA256Sums(txt, "missing.zip"); ok {
+		t.Fatal("expected missing entry to return false")
 	}
 }
 

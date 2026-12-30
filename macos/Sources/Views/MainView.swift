@@ -440,6 +440,41 @@ struct MainView: View {
                 Text("Backs up subscriptions, WARP preferences, routing presets and custom rules as versioned JSON. Subscription URLs may contain access tokens; keep the file private. WARP account credentials, administrator password, logs and active sessions are never included. Import replaces preferences and requires a disconnected session.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Updates") {
+                LabeledContent("Current version", value: "v\(appVersion)")
+                if !model.updateStatus.isEmpty {
+                    Text(model.updateStatus)
+                        .font(.caption)
+                        .foregroundStyle(model.updateError != nil ? .red : .secondary)
+                }
+                if let err = model.updateError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if model.updateInstalling {
+                    ProgressView(value: model.updateProgress, total: 1.0)
+                }
+                HStack(spacing: 10) {
+                    Button(model.updateChecking ? "Checking…" : "Check for updates") {
+                        model.checkForUpdates()
+                    }
+                    .disabled(model.updateBusy)
+                    if let rel = model.availableRelease, model.availableMacAsset != nil {
+                        Button("Update to v\(rel.version)") {
+                            model.installAvailableUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.updateBusy)
+                    }
+                    Button("Releases page") {
+                        model.openReleasesPage()
+                    }
+                    .buttonStyle(.link)
+                }
+                Text("Checks Liwen1234-cyber/orbit on GitHub Releases, verifies SHA-256 when SHA256SUMS.txt is published, replaces Orbit.app in place, and relaunches automatically.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Data and diagnostics") {
                 LabeledContent("Data folder", value: model.dataDirectory)
                 Button("Open data folder in Finder") { model.openDataFolder() }
@@ -516,9 +551,28 @@ struct MainView: View {
                 .foregroundStyle(.secondary)
             Text("Version \(appVersion) · macOS universal app · CLI engine included")
                 .font(.caption).foregroundStyle(.secondary)
+            if !model.updateStatus.isEmpty {
+                Text(model.updateStatus)
+                    .font(.caption)
+                    .foregroundStyle(model.updateError != nil ? .red : .secondary)
+            }
+            if model.updateInstalling {
+                ProgressView(value: model.updateProgress, total: 1.0)
+            }
             HStack {
                 Button("Project on GitHub") {
-                    NSWorkspace.shared.open(URL(string: "https://github.com/hezhanleiok/xehn")!)
+                    NSWorkspace.shared.open(URL(string: AppUpdater.repoURL)!)
+                }
+                Button(model.updateChecking ? "Checking…" : "Check for updates") {
+                    model.checkForUpdates()
+                }
+                .disabled(model.updateBusy)
+                if let rel = model.availableRelease, model.availableMacAsset != nil {
+                    Button("Update to v\(rel.version)") {
+                        model.installAvailableUpdate()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.updateBusy)
                 }
                 Spacer()
                 Button("Close") { model.showAbout = false }.keyboardShortcut(.defaultAction)

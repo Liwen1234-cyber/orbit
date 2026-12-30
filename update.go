@@ -4,12 +4,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -71,14 +74,119 @@ func fetchLatestRelease(ctx context.Context) (*releaseInfo, error) {
 	return &rel, nil
 }
 
-// updateAsset picks the portable ZIP out of a release.
+// updateAsset picks the portable ZIP for the current OS out of a release.
 func updateAsset(rel *releaseInfo) (releaseAsset, bool) {
+	return updateAssetFor(rel, runtime.GOOS)
+}
+
+// updateAssetFor picks the portable ZIP matching goos. Releases carry both
+// macOS and Windows archives, so grabbing the first ".zip" would download the
+// wrong platform package.
+func updateAssetFor(rel *releaseInfo, goos string) (releaseAsset, bool) {
+	if rel == nil {
+		return releaseAsset{}, false
+	}
+	var fallback releaseAsset
+	hasFallback := false
 	for _, a := range rel.Assets {
-		if strings.HasSuffix(strings.ToLower(a.Name), ".zip") {
+		name := strings.ToLower(a.Name)
+		if !strings.HasSuffix(name, ".zip") {
+			continue
+		}
+		switch goos {
+		case "windows":
+			if strings.Contains(name, "windows") {
+				return a, true
+			}
+			if !hasFallback &&
+				!strings.Contains(name, "macos") &&
+				!strings.Contains(name, "darwin") &&
+				!strings.Contains(name, "linux") &&
+				!strings.Contains(name, "android") {
+				fallback = a
+				hasFallback = true
+			}
+		case "darwin":
+			if strings.Contains(name, "macos") || strings.Contains(name, "darwin") {
+				return a, true
+			}
+		default:
+			if strings.Contains(name, goos) {
+				return a, true
+			}
+		}
+	}
+	return fallback, hasFallback
+}
+
+// findSHA256Sums returns the SHA256SUMS.txt asset if the release publishes one.
+func findSHA256Sums(rel *releaseInfo) (releaseAsset, bool) {
+	if rel == nil {
+		return releaseAsset{}, false
+	}
+	for _, a := range rel.Assets {
+		if strings.EqualFold(a.Name, "SHA256SUMS.txt") {
 			return a, true
 		}
 	}
 	return releaseAsset{}, false
+}
+
+func parseSHA256Sums(text, assetName string) (string, bool) {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		sum := strings.ToLower(fields[0])
+		name := strings.TrimPrefix(fields[len(fields)-1], "*")
+		if strings.EqualFold(name, assetName) && len(sum) == 64 {
+			return sum, true
+		}
+	}
+	return "", false
+}
+
+func verifyAssetSHA256(ctx context.Context, rel *releaseInfo, assetName string, data []byte, logf func(string)) error {
+	sumsAsset, ok := findSHA256Sums(rel)
+	if !ok {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, sumsAsset.URL, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", appName+"/"+resolveVersion())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		logf("无法获取 SHA256SUMS.txt，跳过校验")
+		return nil
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil
+	}
+	expected, ok := parseSHA256Sums(string(body), assetName)
+	if !ok {
+		return nil
+	}
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	if actual != expected {
+		return fmt.Errorf("更新包 SHA-256 校验失败（期望 %s，实际 %s）", expected[:12], actual[:12])
+	}
+	logf("SHA-256 校验通过")
+	return nil
 }
 
 // downloadUpdate fetches the release archive and leaves the new program next to
@@ -108,6 +216,10 @@ func downloadUpdate(ctx context.Context, rel *releaseInfo, logf func(string)) (s
 		return "", err
 	}
 	logf(fmt.Sprintf("下载完成（%.1f MB），校验中…", float64(len(data))/(1<<20)))
+
+	if err := verifyAssetSHA256(ctx, rel, asset.Name, data, logf); err != nil {
+		return "", err
+	}
 
 	bin, err := extractExe(data)
 	if err != nil {

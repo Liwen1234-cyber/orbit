@@ -356,6 +356,19 @@ final class AppModel: ObservableObject {
     @Published var showAbout = false
     @Published var dataDirectory = ""
 
+    // MARK: app updates
+    @Published var updateChecking = false
+    @Published var updateInstalling = false
+    @Published var updateProgress: Double = 0
+    @Published var updateStatus = ""
+    @Published var updateError: String?
+    @Published var availableRelease: GitHubRelease?
+    @Published var availableMacAsset: ReleaseAsset?
+    @Published var updateCheckedOnce = false
+
+    var currentAppVersion: String { AppUpdater.currentVersion }
+    var updateBusy: Bool { updateChecking || updateInstalling }
+
     // MARK: subscriptions, traffic, self-check
 
     // v2rayN keeps a list of subscriptions rather than one remembered URL, so
@@ -2971,6 +2984,128 @@ final class AppModel: ObservableObject {
     private func loadRecentLogs() {
         guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return }
         logs = Array(text.split(whereSeparator: \.isNewline).suffix(500).map(String.init))
+    }
+
+    // MARK: self-update (GitHub Releases)
+
+    func checkForUpdates() {
+        guard !updateBusy else { return }
+        updateChecking = true
+        updateError = nil
+        updateStatus = "Checking GitHub Releases…"
+        Task { [weak self] in
+            let result = await AppUpdater.checkForUpdates()
+            await MainActor.run {
+                guard let self else { return }
+                self.updateChecking = false
+                self.updateCheckedOnce = true
+                switch result {
+                case .upToDate(let version):
+                    self.availableRelease = nil
+                    self.availableMacAsset = nil
+                    self.updateStatus = "Already up to date (v\(version))"
+                    self.appendLog("Update check: already up to date (v\(version))")
+                case .noReleases:
+                    self.availableRelease = nil
+                    self.availableMacAsset = nil
+                    self.updateStatus = "No releases published yet."
+                    self.appendLog("Update check: repository has no published releases yet")
+                case .available(let release, let macAsset):
+                    self.availableRelease = release
+                    self.availableMacAsset = macAsset
+                    if macAsset != nil {
+                        self.updateStatus = "New version v\(release.version) is available."
+                        self.appendLog("Update available: v\(release.version) (\(macAsset?.name ?? ""))")
+                    } else {
+                        self.updateStatus = "v\(release.version) is available, but no macOS zip asset was found."
+                        self.appendLog("Update available: v\(release.version), no macOS zip asset")
+                    }
+                case .unreachable(let reason):
+                    self.availableRelease = nil
+                    self.availableMacAsset = nil
+                    self.updateStatus = "Check failed"
+                    self.updateError = "Could not reach GitHub Releases: \(reason)"
+                    self.appendLog("Update check failed: \(reason)")
+                }
+            }
+        }
+    }
+
+    func installAvailableUpdate() {
+        guard !updateBusy, let release = availableRelease, let asset = availableMacAsset else { return }
+        updateError = nil
+        switch AppUpdater.checkBundleWritable() {
+        case .failure(let err):
+            updateError = err.localizedDescription
+            updateStatus = "Cannot auto-update from this location"
+            appendLog("Update blocked: \(err.localizedDescription)")
+            return
+        case .success(let targetApp):
+            updateInstalling = true
+            updateProgress = 0
+            updateStatus = "Preparing download…"
+            appendLog("Starting update to v\(release.version) from \(asset.name)")
+            Task { [weak self] in
+                guard let model = self else { return }
+                do {
+                    let staged = try await AppUpdater.downloadAndStage(
+                        release: release,
+                        asset: asset,
+                        onProgress: { fraction, received, total in
+                            Task { @MainActor in
+                                model.updateProgress = fraction
+                                let rMB = Double(received) / (1024 * 1024)
+                                if total > 0 {
+                                    let tMB = Double(total) / (1024 * 1024)
+                                    model.updateStatus = String(format: "Downloading v%@… %.0f%% (%.1f / %.1f MB)", release.version, fraction * 100, rMB, tMB)
+                                } else {
+                                    model.updateStatus = String(format: "Downloading v%@… %.1f MB", release.version, rMB)
+                                }
+                            }
+                        },
+                        onStatus: { text in
+                            Task { @MainActor in
+                                model.updateStatus = text
+                                model.appendLog(text)
+                            }
+                        }
+                    )
+                    await MainActor.run {
+                        model.updateStatus = "Installing v\(release.version) and restarting…"
+                        model.appendLog("Update staged; restarting Orbit into v\(release.version)…")
+                        do {
+                            try AppUpdater.installAndRelaunch(
+                                stagedApp: staged.stagedApp,
+                                tempRoot: staged.tempRoot,
+                                targetApp: targetApp
+                            )
+                            model.shutdownForTermination {
+                                NSApp.terminate(nil)
+                            }
+                        } catch {
+                            model.updateInstalling = false
+                            model.updateError = error.localizedDescription
+                            model.updateStatus = "Update failed"
+                            model.appendLog("Update install failed: \(error.localizedDescription)")
+                        }
+                    }
+                } catch {
+                    await MainActor.run {
+                        model.updateInstalling = false
+                        model.updateError = error.localizedDescription
+                        model.updateStatus = "Update failed"
+                        model.appendLog("Update failed: \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    func openReleasesPage() {
+        let target = availableRelease?.htmlURL ?? AppUpdater.releasesURL
+        if let url = URL(string: target) {
+            NSWorkspace.shared.open(url)
+        }
     }
 }
 
