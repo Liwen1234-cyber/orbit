@@ -28,6 +28,14 @@ account: the first connect registers a fresh WARP device for that machine.
 
 See also: **[CONTRIBUTING.md](CONTRIBUTING.md)** · **[SECURITY.md](SECURITY.md)** · **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**
 
+## Highlights
+
+- **2-Layer Chained Connection (Residential-style Exit IP / 双层链式出口)** — Pair a fast base tunnel (AmneziaWG / WireGuard / MASQUE) with a second-hop exit (VPN Gate OpenVPN relays, Psiphon, or WARP-in-WARP) to obtain cleaner residential/ISP-attributed exit IPs. Just pick **1-layer** or **2-layer** and your target region; Orbit automatically ranks protocols by latency and falls back on failure.
+- **Stable Antigravity Connection Out of the Box (免 TUN 稳定直连 Antigravity)** — Built-in **Antigravity** routing preset (domains, sidecar/helper processes, and tunneled DNS) keeps Antigravity connected reliably under regular **system-proxy mode** — no TUN mode or manual rule setup required.
+- **Bring Your Own Subscriptions (支持自建/第三方订阅)** — Import multiple Clash / URI / base64 subscriptions, measure latency, filter by region, and **hot-switch nodes seamlessly** inside the active subscription without disconnecting or resetting system proxy/DNS. Direct subscription sessions stay connected until you click Disconnect (like v2rayN / Clash Verge).
+- **Resilient Auto-Reconnect & Periodic Watchdog (断线自动重连与定时巡检)** — Unexpected drops automatically retry with stepped backoff and node/protocol rotation (up to 5 attempts). An optional **periodic reconnect check** toggle re-checks every 60 seconds and recovers failed sessions automatically until you manually disconnect.
+- **Built-in Gemini Check & Live Routing Logs** — One-click Gemini reachability verification (using Cloudflare trace + Google API response) plus per-connection `DIRECT` / `PROXY` / `REJECT` routing logs with category filtering.
+
 ## What it does
 
 | capability                          | status |
