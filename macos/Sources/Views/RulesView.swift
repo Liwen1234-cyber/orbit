@@ -45,7 +45,7 @@ struct RulesView: View {
 
                     Toggle("拦截广告与跟踪", isOn: $model.blockAds)
                         .disabled(model.connected || model.isBusy || rulesInactive)
-                    Text("在预设分流前拒绝 GeoSite 的 category-ads-all；可通过「直连域名」或自定义规则豁免误杀。与「设置」页实时同步。")
+                    Text("在预设分流前拒绝 GeoSite 的 category-ads-all；可通过「直连域名」或自定义规则豁免误杀。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

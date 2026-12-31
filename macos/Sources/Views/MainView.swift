@@ -266,103 +266,19 @@ struct MainView: View {
 
     private var settingsPage: some View {
         Form {
-            Section("Connection") {
-                Picker("连接模式", selection: $model.exitChannel) {
-                    Text("内置模式（自动选优）").tag("warp")
-                    Text("手动模式（自建订阅）").tag("subscription")
-                }
-                .pickerStyle(.segmented)
-                .disabled(model.connected || model.isBusy)
-                if model.exitChannel == "subscription" {
-                    Text(model.selectedNode.isEmpty
-                         ? "手动模式：在「节点与地区」切换订阅并点击节点即可连接或无感切换。"
-                         : "手动模式当前节点：\(model.selectedNode)。")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Picker("内置连接层数", selection: Binding(
-                        get: { model.isDoubleHop ? "vpngate" : "edge" },
-                        set: { model.builtinRegionVia = $0 }
-                    )) {
-                        Text("单层（最快直连）").tag("edge")
-                        Text("双层（增强出口）").tag("vpngate")
-                    }
-                    .disabled(model.connected || model.isBusy)
-                    Picker("内置出口地区", selection: $model.builtinRegion) {
-                        ForEach(BuiltinRegionOption.all) { region in
-                            Text(region.label).tag(region.code)
-                        }
-                    }
-                    .disabled(model.connected || model.isBusy)
-                }
-                Label(model.topologySummary + "（与概览页、节点页实时同步）", systemImage: "wand.and.stars")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Toggle("定时检查重连", isOn: $model.autoReconnect)
-                Text("断线本身仍会自动重连（最多 5 次）；开启此开关后，若重连失败，每 60 秒会定时检查一次，若仍未连上则自动再次尝试（手动断开除外）。与概览页实时同步。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Routing") {
-                Picker("Preset", selection: $model.routeMode) {
-                    Text("Bypass mainland (default)").tag("bypass")
-                    Text("Global (everything proxied)").tag("global")
-                    Text("Blacklist (listed + built-in targets)").tag("blacklist")
-                    Text("Direct (tunnel only, no proxy)").tag("direct")
-                    Text("Custom rules").tag("custom")
-                }
-                .disabled(model.connected || model.isBusy)
-                Toggle("拦截广告与跟踪", isOn: $model.blockAds)
-                    .disabled(model.connected || model.isBusy || model.routeMode == "direct" || model.routeMode == "global")
-                Text("在预设分流前拒绝 GeoSite 的 category-ads-all；直连域名与自定义规则优先于它。与「分流规则」页实时同步。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if model.routeMode == "bypass" || model.routeMode == "blacklist" || model.routeMode == "custom" {
-                    TextField("Proxied domains, e.g. google.com, youtube.com", text: $model.proxiedDomains)
-                        .disabled(model.connected || model.isBusy)
-                    if AppModel.splitList(model.proxiedDomains).isEmpty {
-                        if model.routeMode == "bypass" {
-                            Label("These entries are pinned to the exit ahead of the built-in CN split — mostly redundant, but an explicit guarantee for a domain you cannot afford to see answered direct.", systemImage: "info.circle")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Label("Built-in IP-check and public-DNS targets are still proxied; GeoSite block categories are added when geodata is available. Add domains for more targets; unmatched traffic goes direct.", systemImage: "info.circle")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                }
-                if model.routeMode == "bypass" || model.routeMode == "blacklist" || model.routeMode == "custom" {
-                    TextField("Direct domains, e.g. intranet.corp, nas.local", text: $model.directDomains)
-                        .disabled(model.connected || model.isBusy)
-                    if model.routeMode == "blacklist" {
-                        Label("Direct domains here beat the built-in proxy categories, so a censored-list domain can stay direct.", systemImage: "info.circle")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                RoutingRulesEditor(model: model)
+            Section("Network and DNS") {
                 TextField("Custom DNS (comma separated)", text: $model.dnsOverride)
                     .disabled(model.connected || model.isBusy)
-                Toggle("Resolve DNS through the tunnel", isOn: $model.tunnelDNS)
-                    .disabled(model.connected || model.isBusy || model.tunMode)
-                Text("Points the macOS resolver at the core, so domain lookups follow the same rules as the traffic. Without it a blocked name is answered by the local ISP with a wrong address and the tunnel then dials that address. Needs the administrator password once (the core binds port 53).")
-                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Share the proxy with LAN devices", isOn: $model.allowLan)
                     .disabled(model.connected || model.isBusy)
                 Toggle("IPv6 endpoints (IPv6 tunnel)", isOn: $model.useIPv6)
                     .disabled(model.connected || model.isBusy)
                 if model.dnsManaged {
-            Label("DNS is served by the tunnel; it goes back to your own resolvers on disconnect.", systemImage: "checkmark.shield")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        Text("bypass sends mainland traffic direct and proxies the rest, global proxies everything, blacklist proxies only the domains you list above and sends everything else direct, direct builds the tunnel without a proxy outbound. Custom keeps the engine's own rule set. LAN sharing binds the mixed port to all interfaces, so other devices can point at this Mac's IP; macOS may ask whether to allow incoming connections. Leave DNS empty for the preset default.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("TUN (global mode)") {
-                Toggle("Route all traffic through a TUN device", isOn: $model.tunMode)
-                    .disabled(model.connected || model.isBusy)
-                Text("The core creates a utun interface, rewrites the routing table and hijacks DNS, so tools that ignore the system proxy (curl, Docker, games) are covered too. It runs the engine as root, which is why it asks for the administrator password, and it replaces the system-proxy option for that session.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if model.tunMode {
-                    Label("System proxy is not used while TUN mode is on", systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(.orange)
+                    Label("DNS is served by the tunnel; it goes back to your own resolvers on disconnect.", systemImage: "checkmark.shield")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
+                Text("Leave Custom DNS empty to use the routing preset default. LAN sharing binds the mixed port to all interfaces so other devices can point at this Mac's IP; macOS may ask whether to allow incoming connections. System proxy, TUN, tunnel DNS and periodic reconnect live on the Dashboard.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Subscriptions") {
                 Picker("Refresh automatically", selection: $model.subscriptionAutoUpdateHours) {
@@ -387,8 +303,6 @@ struct MainView: View {
                     .disabled(model.connected || model.isBusy)
                 Toggle("Re-scan on every connect", isOn: $model.scanNow)
                     .disabled(model.connected || model.isBusy)
-                Text("自定义 DNS 与上方 Routing 区块共用同一项设置（留空使用预设默认）。")
-                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("Scan endpoints now") { model.scanEndpoints() }
                         .disabled(model.connected || model.isBusy)
@@ -420,14 +334,6 @@ struct MainView: View {
                         }
                     }
                 Text("The core listens on 127.0.0.1:<port>; the macOS system proxy and any app you point at Orbit use the same port. Default 10808. Takes effect on the next connection, and a busy port is reported before the engine starts.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Traffic routing") {
-                Toggle("Manage macOS system proxy", isOn: $model.manageSystemProxy)
-                    .disabled(model.connected || model.isBusy)
-                Text("Orbit uses networksetup with an administrator prompt. It only enables system proxy entries when existing active proxy, PAC and auto-discovery settings are clear. It restores prior disabled targets on disconnect and leaves user-edited entries alone. Disconnect before quitting or restarting your Mac; if the app or core stops unexpectedly, reopen Orbit to recover the proxy.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("System-proxy mode only covers apps that honor macOS proxy settings. TUN mode instead routes IP traffic through a utun device and requires administrator authorization. Local-network bypass rules still apply, and the two modes are mutually exclusive.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Configuration backup") {

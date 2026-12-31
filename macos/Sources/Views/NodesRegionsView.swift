@@ -6,21 +6,6 @@ struct NodesRegionsView: View {
     @Binding var showAddSubscription: Bool
     @State private var searchText = ""
 
-    private struct ProtoOption: Identifiable {
-        let id: String
-        let name: String
-        let summary: String
-    }
-
-    private let protocols: [ProtoOption] = [
-        ProtoOption(id: "awg", name: "AmneziaWG", summary: "混淆 WireGuard，抗干扰强、延迟低"),
-        ProtoOption(id: "wg", name: "WireGuard", summary: "标准 WARP 协议，轻量极速"),
-        ProtoOption(id: "wwarp", name: "WARP-in-WARP", summary: "双层链式隧道，更换外层出口"),
-        ProtoOption(id: "masque", name: "MASQUE H3", summary: "HTTP/3 QUIC 伪装，适合严格网络"),
-        ProtoOption(id: "masque-h2", name: "MASQUE H2", summary: "TCP/HTTP2 伪装，UDP 限速时首选"),
-        ProtoOption(id: "masque-mm", name: "MASQUE-in-MASQUE", summary: "双层 H3 链式出口")
-    ]
-
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
