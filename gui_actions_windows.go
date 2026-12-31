@@ -359,6 +359,12 @@ func (u *natUI) actionSetting(id string) {
 		toggle(func(s *clientSettings) {
 			v := next
 			s.AutoCheckUpdates = &v
+			// Turning checks off also disables auto-install: otherwise a stale
+			// AutoInstallUpdates=true would keep installing updates silently on
+			// the next launch even though the check toggle reads Off.
+			if !next {
+				s.AutoInstallUpdates = false
+			}
 		})
 		return
 	case "set:autoinstallupdate":
@@ -625,6 +631,7 @@ func (u *natUI) checkUpdatesAsync(silent bool) {
 		// fetchLatestVersion, not latestVersion: a manual or scheduled check
 		// must not be answered from the 6h CLI cache, or the result would lie.
 		latest, answered := fetchLatestVersion(u.ctx)
+		var autoInstall, idle bool
 		u.sync(func() {
 			u.m.updBusy = false
 			u.m.updChecked = true
@@ -651,11 +658,8 @@ func (u *natUI) checkUpdatesAsync(silent bool) {
 					u.m.updAvail = latest
 					u.m.updNote = trf("发现新版本 v%s，点「立即更新」直接安装", latest)
 					u.addLog(trf("发现新版本 v%s", latest), false)
-					if silent && u.m.set.AutoInstallUpdates && !u.m.working && !u.m.connecting {
-						u.addLog(trf("已开启自动更新，开始下载 v%s…", latest), false)
-						u.startUpdate()
-						return
-					}
+					autoInstall = silent && u.m.set.AutoInstallUpdates && u.m.set.autoCheckUpdatesEnabled()
+					idle = !u.m.working && !u.m.connecting
 				} else {
 					u.m.updAvail = ""
 					if !silent {
@@ -665,6 +669,18 @@ func (u *natUI) checkUpdatesAsync(silent bool) {
 			}
 			u.invalidate()
 		})
+		if autoInstall && idle {
+			// startUpdate reads/writes u.m.updBusy on the GUI thread; calling it
+			// from inside u.sync here re-enters the message loop and silently
+			// refuses to start (updBusy is still true). Queue it instead.
+			u.sync(func() {
+				if u.m.set.AutoInstallUpdates && u.m.set.autoCheckUpdatesEnabled() &&
+					!u.m.working && !u.m.connecting && u.m.updAvail != "" {
+					u.addLog(trf("已开启自动更新，开始下载 v%s…", u.m.updAvail), false)
+					u.startUpdate()
+				}
+			})
+		}
 	}()
 }
 
