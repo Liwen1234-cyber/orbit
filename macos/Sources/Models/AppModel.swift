@@ -3072,21 +3072,25 @@ final class AppModel: ObservableObject {
                     )
                     await MainActor.run {
                         model.updateStatus = "Installing v\(release.version) and restarting…"
-                        model.appendLog("Update staged; restarting Orbit into v\(release.version)…")
-                        do {
-                            try AppUpdater.installAndRelaunch(
-                                stagedApp: staged.stagedApp,
-                                tempRoot: staged.tempRoot,
-                                targetApp: targetApp
-                            )
-                            model.shutdownForTermination {
-                                NSApp.terminate(nil)
+                        model.appendLog("Update staged; shutting down session before installing v\(release.version)…")
+                        model.shutdownForTermination {
+                            Task { @MainActor in
+                                do {
+                                    try AppUpdater.installAndRelaunch(
+                                        stagedApp: staged.stagedApp,
+                                        tempRoot: staged.tempRoot,
+                                        targetApp: targetApp
+                                    )
+                                    // Exit cleanly now that cleanup already ran; avoid
+                                    // running applicationShouldTerminate cleanup twice.
+                                    exit(0)
+                                } catch {
+                                    model.updateInstalling = false
+                                    model.updateError = error.localizedDescription
+                                    model.updateStatus = "Update failed"
+                                    model.appendLog("Update install failed: \(error.localizedDescription)")
+                                }
                             }
-                        } catch {
-                            model.updateInstalling = false
-                            model.updateError = error.localizedDescription
-                            model.updateStatus = "Update failed"
-                            model.appendLog("Update install failed: \(error.localizedDescription)")
                         }
                     }
                 } catch {

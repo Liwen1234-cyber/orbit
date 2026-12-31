@@ -245,6 +245,7 @@ enum AppUpdater {
         fi
 
         rm -rf "$BACKUP" "$TMPROOT"
+        rm -f "$0"
         /usr/bin/open -n "$TARGET"
         """
 
@@ -277,10 +278,7 @@ enum AppUpdater {
         request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
         let delegate = DownloadProgressDelegate(expectedSize: expectedSize, onProgress: onProgress)
-        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
-        let (tmpURL, response) = try await session.download(for: request)
+        let (tmpURL, response) = try await URLSession.shared.download(for: request, delegate: delegate)
         guard let http = response as? HTTPURLResponse else {
             throw AppUpdaterError.badHTTPStatus(0)
         }
@@ -296,7 +294,7 @@ enum AppUpdater {
         onProgress(1.0, finalSize, finalSize > 0 ? finalSize : expectedSize)
     }
 
-    private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private final class DownloadProgressDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
         let expectedSize: Int64
         let onProgress: @Sendable (Double, Int64, Int64) -> Void
 
