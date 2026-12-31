@@ -200,14 +200,7 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    // Gemini reachability of the live session, from `orbit check-ai`. The
-    // dashboard shows it as a badge the moment a session comes up; tapping it
-    // re-runs the probe. nil = not probed yet.
-    @Published var aiCheck: AICheckReport?
-    @Published var aiChecking = false
     @Published var switchingNode = ""
-    private var aiCheckTask: Task<Void, Never>?
-    private var aiCheckGeneration = 0
     private var switchNodeTask: Task<Void, Never>?
     private var switchNodeGeneration = 0
     // Bounded automatic reconnect: unless the user explicitly disconnected or
@@ -1897,11 +1890,6 @@ final class AppModel: ObservableObject {
                 autoReconnectCount = 0
                 forceRescanNextConnect = false
                 cancelAutoReconnect()
-                // Probe Gemini once the session is fully up (proxy/DNS applied),
-                // on a short delay so the badge never races the first real
-                // traffic. Tapping the badge re-runs it.
-                resetAICheck()
-                scheduleAICheck(after: 2)
             } catch is CancellationError {
                 // User cancelled mid-connect: stop any partially started core/relay
                 // cleanly without popping up an error alert.
@@ -2173,7 +2161,6 @@ final class AppModel: ObservableObject {
         switchNodeTask?.cancel()
         switchNodeTask = nil
         switchingNode = ""
-        resetAICheck()
         isBusy = true
         connectionPhase = .disconnecting
         errorMessage = nil
@@ -2573,8 +2560,6 @@ final class AppModel: ObservableObject {
                         self.appendLog("已无感切换至节点：\(targetName)")
                         self.refreshState()
                         self.checkExitIP()
-                        self.resetAICheck()
-                        self.scheduleAICheck(after: 1)
                     }
                     return
                 }
@@ -2877,78 +2862,6 @@ final class AppModel: ObservableObject {
         environment["WARP_CLIENT_HOME"] = supportURL.path
         environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         return environment
-    }
-
-    // Gemini reachability: one `orbit check-ai` run against the live session.
-    // The engine asks Cloudflare for the exit's region and Gemini itself for an
-    // answer, and names the fix in the detail (region-unsupported exit vs an
-    // IP Google rejected vs a blacklisted route that never left the machine).
-    func resetAICheck() {
-        aiCheckGeneration += 1
-        aiCheckTask?.cancel()
-        aiCheckTask = nil
-        aiChecking = false
-        aiCheck = nil
-    }
-
-    func scheduleAICheck(after seconds: Int) {
-        aiCheckTask?.cancel()
-        let generation = aiCheckGeneration
-        aiCheckTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
-            } catch {
-                return
-            }
-            guard let self, self.aiCheckGeneration == generation, self.connected else { return }
-            self.runAICheck()
-        }
-    }
-
-    func runAICheck() {
-        guard connected, !aiChecking else { return }
-        aiCheckTask?.cancel()
-        aiCheckGeneration += 1
-        let generation = aiCheckGeneration
-        aiChecking = true
-        let cli = cliURL
-        let env = clientEnvironment
-        aiCheckTask = Task { [weak self] in
-            defer {
-                Task { @MainActor in
-                    guard let self, self.aiCheckGeneration == generation else { return }
-                    self.aiChecking = false
-                    self.aiCheckTask = nil
-                }
-            }
-            let result = try? await CommandRunner.run(
-                executable: cli,
-                arguments: ["check-ai", "--json"],
-                environment: env,
-                timeout: 25,
-                logStdout: false,
-                output: { _ in }
-            )
-            if Task.isCancelled { return }
-            guard let self else { return }
-            guard let result, result.exitCode == 0,
-                  let brace = result.stdout.firstIndex(of: "{"),
-                  let data = result.stdout[brace...].data(using: .utf8),
-                  let report = try? JSONDecoder().decode(AICheckReport.self, from: data) else {
-                let reason = result?.failureText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let detail = reason.isEmpty ? "AI 检测未能完成（引擎无响应或超时）" : "AI 检测未能完成：\(reason)"
-                await MainActor.run {
-                    guard self.aiCheckGeneration == generation, self.connected else { return }
-                    self.aiCheck = AICheckReport(ok: false, region: nil, exitIp: nil, apiMessage: nil, web: nil, detail: detail)
-                }
-                return
-            }
-            await MainActor.run {
-                guard self.aiCheckGeneration == generation, self.connected else { return }
-                self.aiCheck = report
-                self.appendLog("AI 检测：\(report.detail)")
-            }
-        }
     }
 
     private func receiveOutput(_ text: String) {

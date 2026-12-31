@@ -8,7 +8,7 @@ one Go engine.
   self-signed (`build/build-macos-app.sh`, `build/package-macos-dmg.sh`).
   System-proxy or TUN capture, multi-subscription node table, v2rayN-style
   routing editor with v2rayN/Clash batch rule import, DNS/DNS-leak guards,
-  ad-block toggle, Gemini reachability badge. This is the maintained target.
+  ad-block toggle. This is the maintained target.
 - **Windows** — native `lxn/walk` window plus a portable ZIP
   (`build/build-windows.ps1`, `build/build-windows.sh`).
   Kept buildable; no longer the focus.
@@ -34,7 +34,7 @@ See also: **[CONTRIBUTING.md](CONTRIBUTING.md)** · **[SECURITY.md](SECURITY.md)
 - **Stable Antigravity Connection Out of the Box (免 TUN 稳定直连 Antigravity)** — Built-in **Antigravity** routing preset (domains, sidecar/helper processes, and tunneled DNS) keeps Antigravity connected reliably under regular **system-proxy mode** — no TUN mode or manual rule setup required.
 - **Bring Your Own Subscriptions (支持自建/第三方订阅)** — Import multiple Clash / URI / base64 subscriptions, measure latency, filter by region, and **hot-switch nodes seamlessly** inside the active subscription without disconnecting or resetting system proxy/DNS. Direct subscription sessions stay connected until you click Disconnect (like v2rayN / Clash Verge).
 - **Resilient Auto-Reconnect & Periodic Watchdog (断线自动重连与定时巡检)** — Unexpected drops automatically retry with stepped backoff and node/protocol rotation (up to 5 attempts). An optional **periodic reconnect check** toggle re-checks every 60 seconds and recovers failed sessions automatically until you manually disconnect.
-- **Built-in Gemini Check & Live Routing Logs** — One-click Gemini reachability verification (using Cloudflare trace + Google API response) plus per-connection `DIRECT` / `PROXY` / `REJECT` routing logs with category filtering.
+- **Live Routing Logs** — Per-connection `DIRECT` / `PROXY` / `REJECT` routing logs with category filtering.
 
 ## What it does
 
@@ -63,7 +63,6 @@ See also: **[CONTRIBUTING.md](CONTRIBUTING.md)** · **[SECURITY.md](SECURITY.md)
 | Custom routing rules                | ✅ ordered Mihomo rules, v2rayN-style OR alternatives and AND network/process filters, regex/domain/geosite/geoip/CIDR/port matchers, validated against the core before each connect; direct-domain DNS pinning and opt-in ad blocking (`--block-ads`) |
 | Configuration backup                | ✅ versioned JSON (`xehn-configuration` v1) import/export for preferences and routing profiles, interchangeable between macOS and Windows; account credentials stay local |
 | Website connection log              | ✅ per-connection **DIRECT / PROXY / REJECT** view (直连 / 代理 / 拦截 on Windows) in both GUIs, parsed from mihomo's info log with destination, outbound and matched rule |
-| Gemini reachability check           | ✅ `orbit check-ai [--json]` + macOS dashboard badge: exit-region and Google API error diagnosis for the live session; browser confirmation still final |
 
 ## Quick start (portable, v2rayN style)
 
@@ -330,8 +329,6 @@ orbit connect -p masque-h2
 orbit connect --tun            # TUN global mode (needs admin)
 orbit connect --scan-now       # force re-scan, ignore cache
 orbit connect -p awg --psiphon # base protocol + Psiphon exit (final IP = Psiphon)
-orbit check-ai                 # diagnose Gemini reachability of the live session
-orbit check-ai --json          # machine-readable report (used by the macOS badge)
 
 # 3. show current exit IP / latency / country
 orbit status

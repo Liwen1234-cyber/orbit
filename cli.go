@@ -158,19 +158,6 @@ var commands = []command{
 		run:   runStatusCmd,
 	},
 	{
-		name:  "check-ai",
-		brief: "probe whether the running session can reach Gemini",
-		intro: []string{
-			"Requests Gemini through the running session's mixed port and",
-			"reports the verdict: reachable, exit region unsupported, or the",
-			"IP rejected by Google. Needs a live session.",
-		},
-		setup: func(fs *flag.FlagSet, o *options) {
-			fs.BoolVar(&o.aiJSON, "json", false, "")
-		},
-		run: runCheckAICmd,
-	},
-	{
 		name:  "switch-node",
 		brief: "hot-switch the active node in a running subscription session",
 		intro: []string{

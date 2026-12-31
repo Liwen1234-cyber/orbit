@@ -266,42 +266,10 @@ func (u *natUI) paintHome(c *walk.Canvas) {
 	t = time.Now()
 	u.paintTrafficCard(c, g.x, g.trafficY, g.w, g.trafficH, g)
 	u.span("流量卡", t)
-	// Home has no page head, so the appearance pills live in its top-right,
-	// and the Gemini reachability badge sits symmetrically in the top-left
-	// whenever a session is connected.
+	// Home has no page head, so the appearance pills live in its top-right.
 	t = time.Now()
 	u.paintAppearancePills(c, 18)
 	u.span("外观", t)
-	if u.m.connected && !u.m.connecting {
-		u.paintHomeAIBadge(c, g.x, 18)
-	}
-}
-
-func (u *natUI) paintHomeAIBadge(c *walk.Canvas, x, y float64) {
-	label := "Check Gemini"
-	bg, fg := th.inset, th.dim
-	switch {
-	case u.m.aiChecking:
-		label = "Gemini …"
-		bg, fg = th.inset, th.dim
-	case u.m.aiCheck != nil && u.m.aiCheck.OK:
-		label = "Gemini ✓"
-		bg, fg = th.okSoft, th.ok
-	case u.m.aiCheck != nil:
-		label = "Gemini ✗"
-		bg, fg = th.badSoft, th.bad
-	}
-	w := float64(len(label))*7.0 + 26.0
-	if w < 92 {
-		w = 92
-	}
-	box := u.r(x, y, w, 28)
-	if u.m.hover == "aicheck" && !u.m.aiChecking {
-		bg = mix(fg, bg, 0.14)
-	}
-	u.fillRound(c, bg, box, 14)
-	u.textC(c, label, u.f.f8, fg, box)
-	u.addSpot("aicheck", box, !u.m.aiChecking)
 }
 
 // paintHomeUptime is the large mono session clock on its own line below the

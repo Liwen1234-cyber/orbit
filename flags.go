@@ -170,9 +170,6 @@ type options struct {
 	// nodesCached prefers the local subscription copy over a network fetch,
 	// which is what a one-node delay test needs.
 	nodesCached bool
-	// aiJSON makes `check-ai` print one JSON object instead of prose, which is
-	// what the macOS badge parses.
-	aiJSON bool
 	// dnsListen is the address the core's own resolver listens on. Empty keeps
 	// the TUN default (127.0.0.1:1053); the macOS app passes 127.0.0.1:53 in
 	// system-proxy mode so the host resolvers can be pointed at it.

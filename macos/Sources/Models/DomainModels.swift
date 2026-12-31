@@ -566,18 +566,6 @@ struct SubscriptionProfile: Codable, Identifiable, Hashable {
     }
 }
 
-// One `orbit check-ai` run: whether Gemini answered through the current
-// session, and enough context (exit region, the API's own words) for the
-// dashboard badge's tooltip to explain a failure without opening the log.
-struct AICheckReport: Codable, Equatable {
-    let ok: Bool
-    let region: String?
-    let exitIp: String?
-    let apiMessage: String?
-    let web: String?
-    let detail: String
-}
-
 // Deliberately stores user preferences, not credentials or live session data.
 // Subscription URLs may themselves contain access tokens, so export/import UI
 // warns about treating this file as a secret.

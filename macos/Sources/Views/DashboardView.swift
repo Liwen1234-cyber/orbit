@@ -61,9 +61,6 @@ struct DashboardView: View {
                             .background(Color.blue.opacity(0.15), in: Capsule())
                             .foregroundStyle(.blue)
                     }
-                    if model.connected {
-                        aiBadge
-                    }
                 }
                 Text(heroSubtitle)
                     .font(.callout)
@@ -331,48 +328,6 @@ struct DashboardView: View {
         case .connecting, .cancelling: return .orange
         case .disconnecting: return .red
         case .idle: return .secondary
-        }
-    }
-
-    // Gemini reachability badge: probes once a session is up, tap to re-run.
-    // The tooltip carries the engine's verdict verbatim (exit region, HTTP
-    // shape, the named fix), so a red badge explains itself on hover.
-    private var aiBadge: some View {
-        Group {
-            if model.aiChecking {
-                Text("Gemini 检测中…")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
-                    .foregroundStyle(.secondary)
-            } else if let ai = model.aiCheck {
-                Button {
-                    model.runAICheck()
-                } label: {
-                    Text(ai.ok ? "Gemini ✓" : "Gemini ✗")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background((ai.ok ? Color.green : Color.red).opacity(0.16), in: Capsule())
-                        .foregroundStyle(ai.ok ? Color.green : Color.red)
-                }
-                .buttonStyle(.plain)
-                .help(ai.detail)
-            } else {
-                Button {
-                    model.runAICheck()
-                } label: {
-                    Text("检测 Gemini")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("点击测试当前会话对 Gemini 的实际连通性")
-            }
         }
     }
 

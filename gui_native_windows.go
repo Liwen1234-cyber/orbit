@@ -166,10 +166,6 @@ type natModel struct {
 	connLogScroll      int    // website rows scrolled up from the newest; 0 follows live
 	connLogVisibleRows int
 
-	aiChecking   bool
-	aiCheck      *aiCheckResult
-	aiCheckEpoch uint64
-
 	// Bounded automatic reconnect: unless the user explicitly disconnected or
 	// cancelled, retry up to autoReconnectMax times with stepped backoff and
 	// node/protocol rotation on subsequent attempts.
@@ -3001,8 +2997,6 @@ func (u *natUI) action(id string) {
 			return
 		}
 		u.reloadEndpoints(true)
-	case id == "aicheck":
-		u.runAICheckAsync()
 	case strings.HasPrefix(id, "builtinlayer:"):
 		layer := strings.TrimPrefix(id, "builtinlayer:")
 		wantDouble := layer == "double"
@@ -3429,8 +3423,6 @@ func (u *natUI) connectAsync() {
 				if u.m.openvpn {
 					u.loadVPNGateCacheOnly()
 				}
-				u.resetAICheck()
-				u.scheduleAICheck(2 * time.Second)
 			}
 			u.applyEndpoints(wonProto)
 			u.invalidate()
@@ -3503,7 +3495,6 @@ func (u *natUI) doDisconnect() {
 				u.m.status = st
 			}
 			u.closeActiveCoreLogPipe()
-			u.resetAICheck()
 			u.invalidate()
 		})
 	}()
@@ -3654,58 +3645,6 @@ func (u *natUI) scheduleAutoReconnect(reason string) {
 	}()
 }
 
-func (u *natUI) resetAICheck() {
-	u.m.aiCheckEpoch++
-	u.m.aiChecking = false
-	u.m.aiCheck = nil
-}
-
-func (u *natUI) scheduleAICheck(delay time.Duration) {
-	epoch := u.m.aiCheckEpoch
-	go func() {
-		select {
-		case <-u.ctx.Done():
-			return
-		case <-time.After(delay):
-		}
-		u.sync(func() {
-			if u.m.aiCheckEpoch != epoch || !u.m.connected {
-				return
-			}
-			u.runAICheckAsync()
-		})
-	}()
-}
-
-func (u *natUI) runAICheckAsync() {
-	if !u.m.connected || u.m.aiChecking {
-		return
-	}
-	port := u.m.status.MixedPort
-	if port <= 0 {
-		port = core.DefaultMixedPort
-	}
-	u.m.aiCheckEpoch++
-	epoch := u.m.aiCheckEpoch
-	u.m.aiChecking = true
-	u.invalidate()
-	go func() {
-		ctx, cancel := context.WithTimeout(u.ctx, 20*time.Second)
-		defer cancel()
-		res := probeAI(ctx, port)
-		u.sync(func() {
-			if u.m.aiCheckEpoch != epoch || !u.m.connected {
-				return
-			}
-			u.m.aiChecking = false
-			cp := res
-			u.m.aiCheck = &cp
-			u.addLog("AI 检测："+res.Detail, !res.OK)
-			u.invalidate()
-		})
-	}()
-}
-
 // doSwitch swaps protocols on a live connection: disconnect, then reconnect
 // with the new selection. The working flag keeps the button busy for the
 // whole sequence; the elevated proxy daemon (when needed) makes both the
@@ -3759,8 +3698,6 @@ func (u *natUI) hotSwitchOrReconnectNode(name string) {
 				u.m.status.SubNode = target
 				u.m.status.Endpoint = target
 				u.addLog(tr("切换节点")+": "+target, false)
-				u.resetAICheck()
-				u.scheduleAICheck(time.Second)
 				u.invalidate()
 				return
 			}

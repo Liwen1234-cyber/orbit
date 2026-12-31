@@ -13,8 +13,7 @@ so a fresh download needs right-click → Open on first launch.
   multiple subscription profiles, a measured/sortable node table, per-node tests,
   WARP/VPN Gate chaining, routing presets and a v2rayN-style editable rule table
   (remark, match type, condition, outbound, enable/disable, duplicate and ordering),
-  opt-in ad/tracker blocking, batch import of v2rayN/Clash rule lines, a Gemini
-  reachability badge on the dashboard, logs (run log plus a website split view
+  opt-in ad/tracker blocking, batch import of v2rayN/Clash rule lines, logs (run log plus a website split view
   showing each connection as DIRECT / PROXY / REJECT with destination, outbound
   and rule), versioned JSON configuration backup/restore, and settings. The
   routing and settings screens are localized to Chinese. These are Orbit-native
@@ -123,18 +122,6 @@ category can proxy an ad domain back in. Xray-specific inbound tags, outbound
 aliases, and rule-set providers are not exposed because they do not map one-to-one
 to Orbit's single WARP exit and Mihomo inbounds; this is an explicit compatibility
 boundary, not a silent claim of complete v2rayN profile compatibility.
-
-## Gemini reachability check
-
-The dashboard badge and `orbit check-ai [--json]` probe the live session through
-its mixed port. Cloudflare's `/cdn-cgi/trace` exit region (`CN`/`HK`/`MO`/`RU`/
-`BY`/`IR`/`KP`/`CU`/`SY` ⇒ unsupported; `speed.cloudflare.com/meta` answered 403
-on some exits, so the trace endpoint replaced it) and the Google Generative
-Language API's error message drive the verdict; `gemini.google.com`'s HTTP
-status is informational only because restricted regions can receive HTTP 200
-and the refusal is rendered client-side. A clean verdict means "no region
-restriction detected", not a guarantee — final confirmation is still opening
-`gemini.google.com` in a browser.
 
 ## Important limits
 
