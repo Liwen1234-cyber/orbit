@@ -58,6 +58,47 @@ func TestParseSHA256Sums(t *testing.T) {
 	}
 }
 
+func TestParseReleaseTagFromURL(t *testing.T) {
+	cases := []struct {
+		url  string
+		want string
+		ok   bool
+	}{
+		{"https://github.com/Liwen1234-cyber/orbit/releases/tag/v1.0.2", "v1.0.2", true},
+		{"https://github.com/Liwen1234-cyber/orbit/releases/tag/v1.2.3?foo=bar", "v1.2.3", true},
+		{"https://github.com/Liwen1234-cyber/orbit/releases/tag/v1.0.0-beta.1#top", "v1.0.0-beta.1", true},
+		{"https://github.com/Liwen1234-cyber/orbit/releases", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := parseReleaseTagFromURL(tc.url)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseReleaseTagFromURL(%q) = (%q, %v), want (%q, %v)", tc.url, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestParseExpandedAssetsHTML(t *testing.T) {
+	html := `
+<a href="/Liwen1234-cyber/orbit/releases/download/v1.0.2/Orbit-1.0.2-macos-universal.zip">mac</a>
+<a href="/Liwen1234-cyber/orbit/releases/download/v1.0.2/Orbit-1.0.2-windows-amd64.zip">win</a>
+<a href="/Liwen1234-cyber/orbit/releases/download/v1.0.2/Orbit-1.0.2-windows-amd64.zip">dup</a>
+<a href="/Liwen1234-cyber/orbit/releases/download/v1.0.2/SHA256SUMS.txt">sums</a>
+`
+	assets := parseExpandedAssetsHTML(html)
+	if len(assets) != 3 {
+		t.Fatalf("got %d assets, want 3: %+v", len(assets), assets)
+	}
+	if a, ok := updateAssetFor(&releaseInfo{Tag: "v1.0.2", Assets: assets}, "windows"); !ok || a.Name != "Orbit-1.0.2-windows-amd64.zip" {
+		t.Fatalf("windows pick failed: %+v ok=%v", a, ok)
+	}
+	if a, ok := updateAssetFor(&releaseInfo{Tag: "v1.0.2", Assets: assets}, "darwin"); !ok || a.Name != "Orbit-1.0.2-macos-universal.zip" {
+		t.Fatalf("darwin pick failed: %+v ok=%v", a, ok)
+	}
+	if s, ok := findSHA256Sums(&releaseInfo{Tag: "v1.0.2", Assets: assets}); !ok || s.Name != "SHA256SUMS.txt" {
+		t.Fatalf("sums pick failed: %+v ok=%v", s, ok)
+	}
+}
+
 func makeZip(t *testing.T, name string, body []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer

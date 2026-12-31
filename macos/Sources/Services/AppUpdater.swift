@@ -72,6 +72,8 @@ enum AppUpdater {
     static let repoURL = "https://github.com/Liwen1234-cyber/orbit"
     static let releasesURL = repoURL + "/releases"
     static let latestAPIURL = "https://api.github.com/repos/Liwen1234-cyber/orbit/releases/latest"
+    static let latestWebURL = repoURL + "/releases/latest"
+    static let expandedAssetsBaseURL = repoURL + "/releases/expanded_assets/"
 
     static var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
@@ -79,35 +81,150 @@ enum AppUpdater {
     }
 
     static func checkForUpdates(currentVersion: String = AppUpdater.currentVersion) async -> UpdateCheckResult {
-        guard let url = URL(string: latestAPIURL) else {
-            return .unreachable(reason: "Invalid release API URL")
+        var apiReason = "Invalid release API URL"
+        if let url = URL(string: latestAPIURL) {
+            var request = URLRequest(url: url, timeoutInterval: 15)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse {
+                    if http.statusCode == 404 {
+                        return .noReleases
+                    }
+                    if http.statusCode == 200 {
+                        let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+                        if release.version.isEmpty {
+                            return .noReleases
+                        }
+                        if isNewerVersion(release.version, than: currentVersion) {
+                            return .available(release: release, macAsset: pickMacAsset(from: release))
+                        }
+                        return .upToDate(version: currentVersion)
+                    }
+                    apiReason = "GitHub API returned HTTP \(http.statusCode)"
+                } else {
+                    apiReason = "No HTTP response"
+                }
+            } catch {
+                apiReason = error.localizedDescription
+            }
         }
+
+        // Fall back to the non-rate-limited github.com redirect + expanded_assets
+        // HTML. Shared WARP / VPN exit IPs frequently hit api.github.com's
+        // 60 req/hr unauthenticated limit and return HTTP 403.
+        if let webResult = await checkViaWeb(currentVersion: currentVersion) {
+            return webResult
+        }
+        return .unreachable(reason: apiReason)
+    }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    private static func checkViaWeb(currentVersion: String) async -> UpdateCheckResult? {
+        guard let url = URL(string: latestWebURL) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
+        let noRedirect = NoRedirectDelegate()
+        let response: URLResponse
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                return .unreachable(reason: "No HTTP response")
-            }
-            if http.statusCode == 404 {
-                return .noReleases
-            }
-            guard http.statusCode == 200 else {
-                return .unreachable(reason: "GitHub API returned HTTP \(http.statusCode)")
-            }
-            let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
-            if release.version.isEmpty {
-                return .noReleases
-            }
-            if isNewerVersion(release.version, than: currentVersion) {
-                return .available(release: release, macAsset: pickMacAsset(from: release))
-            }
-            return .upToDate(version: currentVersion)
+            (_, response) = try await URLSession.shared.data(for: request, delegate: noRedirect)
         } catch {
-            return .unreachable(reason: error.localizedDescription)
+            return nil
         }
+        guard let http = response as? HTTPURLResponse else { return nil }
+        if http.statusCode == 404 {
+            return .noReleases
+        }
+        guard let location = http.value(forHTTPHeaderField: "Location") else {
+            return nil
+        }
+        guard let tag = parseReleaseTag(from: location) else {
+            if location.trimmingCharacters(in: CharacterSet(charactersIn: "/")).hasSuffix("/releases") {
+                return .noReleases
+            }
+            return nil
+        }
+        let version = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^v"#, with: "", options: .regularExpression)
+        if version.isEmpty {
+            return .noReleases
+        }
+        if !isNewerVersion(version, than: currentVersion) {
+            return .upToDate(version: currentVersion)
+        }
+
+        let assets = await fetchAssetsViaWeb(tag: tag, currentVersion: currentVersion)
+        let release = GitHubRelease(
+            tagName: tag,
+            htmlURL: "\(repoURL)/releases/tag/\(tag)",
+            body: nil,
+            assets: assets
+        )
+        return .available(release: release, macAsset: pickMacAsset(from: release))
+    }
+
+    static func parseReleaseTag(from location: String) -> String? {
+        let marker = "/releases/tag/"
+        guard let range = location.range(of: marker) else { return nil }
+        var tail = String(location[range.upperBound...])
+        if let cut = tail.firstIndex(where: { $0 == "?" || $0 == "#" || $0 == "/" }) {
+            tail = String(tail[..<cut])
+        }
+        let decoded = tail.removingPercentEncoding ?? tail
+        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func parseExpandedAssetsHTML(_ html: String) -> [ReleaseAsset] {
+        guard let regex = try? NSRegularExpression(pattern: #"href="(/[^"]+/releases/download/[^"]+)""#) else {
+            return []
+        }
+        let nsRange = NSRange(html.startIndex..., in: html)
+        var seen = Set<String>()
+        var result: [ReleaseAsset] = []
+        for match in regex.matches(in: html, range: nsRange) {
+            guard match.numberOfRanges >= 2,
+                  let hrefRange = Range(match.range(at: 1), in: html) else { continue }
+            let href = String(html[hrefRange])
+            if seen.contains(href) { continue }
+            seen.insert(href)
+            let rawName = (href as NSString).lastPathComponent
+            let name = rawName.removingPercentEncoding ?? rawName
+            result.append(ReleaseAsset(
+                name: name,
+                browserDownloadURL: "https://github.com\(href)",
+                size: 0
+            ))
+        }
+        return result
+    }
+
+    private static func fetchAssetsViaWeb(tag: String, currentVersion: String) async -> [ReleaseAsset] {
+        let encoded = tag.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tag
+        guard let url = URL(string: expandedAssetsBaseURL + encoded) else { return [] }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let html = String(data: data, encoding: .utf8) else {
+            return []
+        }
+        return parseExpandedAssetsHTML(html)
     }
 
     static func pickMacAsset(from release: GitHubRelease) -> ReleaseAsset? {

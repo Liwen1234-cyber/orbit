@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -42,36 +45,160 @@ type releaseInfo struct {
 // comparison speaks.
 func (r *releaseInfo) Version() string { return strings.TrimPrefix(r.Tag, "v") }
 
-// fetchLatestRelease reads the release the updater would install. Unlike
-// fetchLatestVersion this needs the asset list, so it asks the API directly
-// rather than the cached version file.
+// fetchLatestRelease reads the release the updater would install. It tries the
+// GitHub REST API first, and falls back to the non-rate-limited web redirect +
+// expanded_assets HTML when the API returns 403/429 (common on shared VPN/WARP
+// exit IPs) or fails transiently.
 func fetchLatestRelease(ctx context.Context) (*releaseInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
+	var apiErr error
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghReleaseURL, nil)
+	if err == nil {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", appName+"/"+resolveVersion())
+		if resp, err := http.DefaultClient.Do(req); err != nil {
+			apiErr = err
+		} else {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var rel releaseInfo
+				if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+					apiErr = err
+				} else if rel.Tag == "" {
+					apiErr = fmt.Errorf("发布页没有返回版本号")
+				} else {
+					return &rel, nil
+				}
+			} else {
+				apiErr = fmt.Errorf("发布页返回 HTTP %d", resp.StatusCode)
+			}
+		}
+	} else {
+		apiErr = err
+	}
+
+	if rel, err := fetchLatestReleaseFromWeb(ctx); err == nil {
+		return rel, nil
+	} else if apiErr != nil {
+		return nil, apiErr
+	} else {
+		return nil, err
+	}
+}
+
+func fetchLatestReleaseTagFromWeb(ctx context.Context) (tag string, noReleases bool, err error) {
+	client := &http.Client{
+		Transport: http.DefaultTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghReleasesWebURL, nil)
+	if err != nil {
+		return "", false, err
+	}
+	req.Header.Set("User-Agent", appName+"/"+resolveVersion())
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return "", true, nil
+	}
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return "", false, fmt.Errorf("releases redirect returned HTTP %d", resp.StatusCode)
+	}
+	if tag, ok := parseReleaseTagFromURL(loc); ok {
+		return tag, false, nil
+	}
+	// GitHub redirects /releases/latest -> /releases when no release exists yet.
+	if strings.HasSuffix(strings.TrimRight(loc, "/"), "/releases") {
+		return "", true, nil
+	}
+	return "", false, fmt.Errorf("unexpected releases redirect: %s", loc)
+}
+
+func parseReleaseTagFromURL(raw string) (string, bool) {
+	const marker = "/releases/tag/"
+	idx := strings.Index(raw, marker)
+	if idx < 0 {
+		return "", false
+	}
+	tag := raw[idx+len(marker):]
+	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
+		tag = tag[:q]
+	}
+	if decoded, err := url.PathUnescape(tag); err == nil {
+		tag = decoded
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return "", false
+	}
+	return tag, true
+}
+
+var expandedAssetHrefRe = regexp.MustCompile(`href="(/[^"]+/releases/download/[^"]+)"`)
+
+func parseExpandedAssetsHTML(body string) []releaseAsset {
+	matches := expandedAssetHrefRe.FindAllStringSubmatch(body, -1)
+	seen := make(map[string]bool, len(matches))
+	assets := make([]releaseAsset, 0, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		href := m[1]
+		if seen[href] {
+			continue
+		}
+		seen[href] = true
+		name := path.Base(href)
+		if decoded, err := url.PathUnescape(name); err == nil {
+			name = decoded
+		}
+		assets = append(assets, releaseAsset{
+			Name: name,
+			URL:  "https://github.com" + href,
+		})
+	}
+	return assets
+}
+
+func fetchLatestReleaseFromWeb(ctx context.Context) (*releaseInfo, error) {
+	tag, noRel, err := fetchLatestReleaseTagFromWeb(ctx)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
+	if noRel || tag == "" {
+		return nil, fmt.Errorf("发布页还没有 Release")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghExpandedAssetURL+url.PathEscape(tag), nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", appName+"/"+resolveVersion())
-
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("发布页返回 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("expanded_assets returned HTTP %d", resp.StatusCode)
 	}
-	var rel releaseInfo
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
 		return nil, err
 	}
-	if rel.Tag == "" {
-		return nil, fmt.Errorf("发布页没有返回版本号")
-	}
-	return &rel, nil
+	return &releaseInfo{
+		Tag:    tag,
+		Assets: parseExpandedAssetsHTML(string(data)),
+	}, nil
 }
 
 // updateAsset picks the portable ZIP for the current OS out of a release.

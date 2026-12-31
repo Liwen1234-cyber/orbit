@@ -33,11 +33,13 @@ const (
 )
 
 const (
-	ghLatestURL = "https://api.github.com/repos/" + repoOwner + "/" + repoName + "/releases/latest"
+	ghLatestURL        = "https://api.github.com/repos/" + repoOwner + "/" + repoName + "/releases/latest"
+	ghReleasesWebURL   = repoURL + "/releases/latest"
+	ghExpandedAssetURL = repoURL + "/releases/expanded_assets/"
 
-	updateCheckTimeout = 2 * time.Second
+	updateCheckTimeout = 4 * time.Second
 	updateCacheTTL     = 6 * time.Hour
-	updateCacheName    = "warpscout-latest-version"
+	updateCacheName    = "orbit-latest-version"
 )
 
 // Set through -ldflags "-X main.version=" from the git tag; see VERSIONING.md.
@@ -140,38 +142,48 @@ func writeVersionCache(path, version string) {
 }
 
 // fetchLatestVersion returns the newest release tag and whether the answer came
-// from GitHub at all. The two are separate because "no release has been
-// published yet" (a 404 on a repository that exists) and "GitHub is
-// unreachable" are different facts, and the update card must not report the
-// first one as the second.
+// from GitHub at all. It tries the REST API first, and falls back to the
+// github.com /releases/latest redirect when the API returns 403/429 (common on
+// shared WARP/VPN exit IPs where the 60/hr IP quota is exhausted) or errors out.
 func fetchLatestVersion(ctx context.Context) (version string, answered bool) {
 	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghLatestURL, nil)
+	if err == nil {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", appName+"/"+resolveVersion())
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusNotFound {
+				// The repository answered: it simply has no releases yet.
+				return "", true
+			}
+			if resp.StatusCode == http.StatusOK {
+				var r struct {
+					Tag string `json:"tag_name"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&r) == nil {
+					return strings.TrimPrefix(strings.TrimSpace(r.Tag), "v"), true
+				}
+				return "", true
+			}
+		}
+	}
+	return fetchLatestVersionFromWeb(ctx)
+}
+
+// fetchLatestVersionFromWeb follows the non-rate-limited HTML redirect at
+// github.com/<owner>/<repo>/releases/latest to read the newest tag name.
+func fetchLatestVersionFromWeb(ctx context.Context) (version string, answered bool) {
+	tag, noRel, err := fetchLatestReleaseTagFromWeb(ctx)
 	if err != nil {
 		return "", false
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		// The repository answered: it simply has no releases yet.
+	if noRel {
 		return "", true
 	}
-	if resp.StatusCode != http.StatusOK {
-		return "", false
-	}
-	var r struct {
-		Tag string `json:"tag_name"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&r) != nil {
-		return "", true
-	}
-	return strings.TrimPrefix(r.Tag, "v"), true
+	return strings.TrimPrefix(tag, "v"), true
 }
 
 func newerVersion(latest, current string) bool {
