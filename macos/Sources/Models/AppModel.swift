@@ -357,6 +357,24 @@ final class AppModel: ObservableObject {
     @Published var dataDirectory = ""
 
     // MARK: app updates
+    @Published var autoCheckUpdates: Bool = UserDefaults.standard.object(forKey: "autoCheckUpdates") == nil
+        ? true : UserDefaults.standard.bool(forKey: "autoCheckUpdates") {
+        didSet {
+            UserDefaults.standard.set(autoCheckUpdates, forKey: "autoCheckUpdates")
+            if hasStarted {
+                configureAutoUpdateCheck()
+            }
+        }
+    }
+    @Published var autoInstallUpdates: Bool = UserDefaults.standard.bool(forKey: "autoInstallUpdates") {
+        didSet {
+            UserDefaults.standard.set(autoInstallUpdates, forKey: "autoInstallUpdates")
+            if !autoCheckUpdates && autoInstallUpdates {
+                autoCheckUpdates = true
+            }
+        }
+    }
+    private var autoUpdateTimer: Timer?
     @Published var updateChecking = false
     @Published var updateInstalling = false
     @Published var updateProgress: Double = 0
@@ -1098,6 +1116,7 @@ final class AppModel: ObservableObject {
         dataDirectory = supportURL.path
         migrateLegacySubscription()
         configureSubscriptionRefresh()
+        configureAutoUpdateCheck(checkShortly: true)
         startConnectionLogTail()
         if autoReconnect {
             startPeriodicReconnectTimer()
@@ -2988,11 +3007,31 @@ final class AppModel: ObservableObject {
 
     // MARK: self-update (GitHub Releases)
 
-    func checkForUpdates() {
+    private func configureAutoUpdateCheck(checkShortly: Bool = false) {
+        autoUpdateTimer?.invalidate()
+        autoUpdateTimer = nil
+        guard autoCheckUpdates else { return }
+        autoUpdateTimer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.checkForUpdates(silent: true)
+            }
+        }
+        if checkShortly {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, self.autoCheckUpdates else { return }
+                self.checkForUpdates(silent: true)
+            }
+        }
+    }
+
+    func checkForUpdates(silent: Bool = false) {
         guard !updateBusy else { return }
         updateChecking = true
-        updateError = nil
-        updateStatus = "Checking GitHub Releases…"
+        if !silent {
+            updateError = nil
+            updateStatus = "Checking GitHub Releases…"
+        }
         Task { [weak self] in
             let result = await AppUpdater.checkForUpdates()
             await MainActor.run {
@@ -3003,29 +3042,40 @@ final class AppModel: ObservableObject {
                 case .upToDate(let version):
                     self.availableRelease = nil
                     self.availableMacAsset = nil
-                    self.updateStatus = "Already up to date (v\(version))"
-                    self.appendLog("Update check: already up to date (v\(version))")
+                    if !silent {
+                        self.updateStatus = "Already up to date (v\(version))"
+                        self.appendLog("Update check: already up to date (v\(version))")
+                    }
                 case .noReleases:
                     self.availableRelease = nil
                     self.availableMacAsset = nil
-                    self.updateStatus = "No releases published yet."
-                    self.appendLog("Update check: repository has no published releases yet")
+                    if !silent {
+                        self.updateStatus = "No releases published yet."
+                        self.appendLog("Update check: repository has no published releases yet")
+                    }
                 case .available(let release, let macAsset):
                     self.availableRelease = release
                     self.availableMacAsset = macAsset
+                    self.updateError = nil
                     if macAsset != nil {
                         self.updateStatus = "New version v\(release.version) is available."
                         self.appendLog("Update available: v\(release.version) (\(macAsset?.name ?? ""))")
-                    } else {
+                        if silent && self.autoInstallUpdates && !self.isBusy {
+                            self.appendLog("Auto-update enabled; downloading v\(release.version)…")
+                            self.installAvailableUpdate()
+                        }
+                    } else if !silent {
                         self.updateStatus = "v\(release.version) is available, but no macOS zip asset was found."
                         self.appendLog("Update available: v\(release.version), no macOS zip asset")
                     }
                 case .unreachable(let reason):
-                    self.availableRelease = nil
-                    self.availableMacAsset = nil
-                    self.updateStatus = "Check failed"
-                    self.updateError = "Could not reach GitHub Releases: \(reason)"
-                    self.appendLog("Update check failed: \(reason)")
+                    if !silent {
+                        self.availableRelease = nil
+                        self.availableMacAsset = nil
+                        self.updateStatus = "Check failed"
+                        self.updateError = "Could not reach GitHub Releases: \(reason)"
+                        self.appendLog("Update check failed: \(reason)")
+                    }
                 }
             }
         }

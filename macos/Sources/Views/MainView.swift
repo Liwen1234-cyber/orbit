@@ -442,6 +442,9 @@ struct MainView: View {
             }
             Section("Updates") {
                 LabeledContent("Current version", value: "v\(appVersion)")
+                Toggle("Automatically check for updates", isOn: $model.autoCheckUpdates)
+                Toggle("Automatically download and install updates", isOn: $model.autoInstallUpdates)
+                    .disabled(!model.autoCheckUpdates)
                 if !model.updateStatus.isEmpty {
                     Text(model.updateStatus)
                         .font(.caption)
