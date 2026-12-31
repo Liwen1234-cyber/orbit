@@ -278,29 +278,63 @@ func parseSHA256Sums(text, assetName string) (string, bool) {
 	return "", false
 }
 
+// updateDownloadMirrors lists direct GitHub first, then optional proxy mirrors
+// tried only when the direct download fails (e.g. blocked or slow network).
+// SHA-256 verification still validates whatever mirror responds.
+var updateDownloadMirrors = []string{"", "https://ghfast.top/"}
+
+func updateMirrorURLs(rawURL string) []string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil
+	}
+	out := make([]string, 0, len(updateDownloadMirrors))
+	for _, prefix := range updateDownloadMirrors {
+		if prefix == "" {
+			out = append(out, rawURL)
+			continue
+		}
+		if strings.HasPrefix(rawURL, "https://github.com/") {
+			out = append(out, prefix+rawURL)
+		}
+	}
+	return out
+}
+
 func verifyAssetSHA256(ctx context.Context, rel *releaseInfo, assetName string, data []byte, logf func(string)) error {
 	sumsAsset, ok := findSHA256Sums(rel)
 	if !ok {
 		return nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, sumsAsset.URL, nil)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("User-Agent", appName+"/"+resolveVersion())
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
+	var body []byte
+	for _, u := range updateMirrorURLs(sumsAsset.URL) {
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		req, err := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)
+		if err != nil {
+			cancel()
+			continue
 		}
-		logf("无法获取 SHA256SUMS.txt，跳过校验")
-		return nil
+		req.Header.Set("User-Agent", appName+"/"+resolveVersion())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			b, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			cancel()
+			if rerr == nil && len(b) > 0 {
+				body = b
+				break
+			}
+			continue
+		}
+		resp.Body.Close()
+		cancel()
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
+	if len(body) == 0 {
+		logf("无法获取 SHA256SUMS.txt，跳过校验")
 		return nil
 	}
 	expected, ok := parseSHA256Sums(string(body), assetName)
@@ -367,7 +401,26 @@ func downloadUpdate(ctx context.Context, rel *releaseInfo, logf func(string)) (s
 	return staged, nil
 }
 
-func fetchUpdateZip(ctx context.Context, url string) ([]byte, error) {
+func fetchUpdateZip(ctx context.Context, rawURL string) ([]byte, error) {
+	urls := updateMirrorURLs(rawURL)
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("更新包地址为空")
+	}
+	var lastErr error
+	for _, u := range urls {
+		data, err := fetchOneUpdateZip(ctx, u)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
+}
+
+func fetchOneUpdateZip(ctx context.Context, url string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
 

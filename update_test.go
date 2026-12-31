@@ -99,6 +99,19 @@ func TestParseExpandedAssetsHTML(t *testing.T) {
 	}
 }
 
+func TestUpdateMirrorURLs(t *testing.T) {
+	raw := "https://github.com/Liwen1234-cyber/orbit/releases/download/v1.0.2/Orbit-1.0.2-windows-amd64.zip"
+	got := updateMirrorURLs(raw)
+	if len(got) != 2 || got[0] != raw || got[1] != "https://ghfast.top/"+raw {
+		t.Fatalf("unexpected mirror urls: %+v", got)
+	}
+	other := "https://example.com/file.zip"
+	gotOther := updateMirrorURLs(other)
+	if len(gotOther) != 1 || gotOther[0] != other {
+		t.Fatalf("non-github url should not use mirror: %+v", gotOther)
+	}
+}
+
 func makeZip(t *testing.T, name string, body []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer

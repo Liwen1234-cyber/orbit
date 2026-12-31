@@ -74,6 +74,18 @@ enum AppUpdater {
     static let latestAPIURL = "https://api.github.com/repos/Liwen1234-cyber/orbit/releases/latest"
     static let latestWebURL = repoURL + "/releases/latest"
     static let expandedAssetsBaseURL = repoURL + "/releases/expanded_assets/"
+    /// Direct GitHub is tried first; proxy mirrors are fallbacks when direct
+    /// access fails or stalls. SHA-256 verification still guards the payload.
+    static let downloadMirrors = ["", "https://ghfast.top/"]
+
+    static func mirrorURLs(for rawURL: String) -> [String] {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return downloadMirrors.compactMap { prefix in
+            if prefix.isEmpty { return trimmed }
+            return trimmed.hasPrefix("https://github.com/") ? prefix + trimmed : nil
+        }
+    }
 
     static var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
@@ -281,7 +293,7 @@ enum AppUpdater {
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onStatus: @escaping @Sendable (String) -> Void
     ) async throws -> (stagedApp: URL, tempRoot: URL) {
-        guard let url = URL(string: asset.browserDownloadURL) else {
+        guard URL(string: asset.browserDownloadURL) != nil else {
             throw AppUpdaterError.invalidURL
         }
 
@@ -292,7 +304,7 @@ enum AppUpdater {
         do {
             onStatus("Downloading \(asset.name)…")
             let zipURL = tempRoot.appendingPathComponent(asset.name)
-            try await downloadFile(from: url, to: zipURL, expectedSize: asset.size, onProgress: onProgress)
+            try await downloadFileWithMirrors(rawURL: asset.browserDownloadURL, to: zipURL, expectedSize: asset.size, onProgress: onProgress, onStatus: onStatus)
 
             if let sumsAsset = findSHA256Asset(from: release) {
                 onStatus("Verifying SHA-256 checksum…")
@@ -385,6 +397,34 @@ enum AppUpdater {
         }
     }
 
+    private static func downloadFileWithMirrors(
+        rawURL: String,
+        to destination: URL,
+        expectedSize: Int64,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onStatus: @escaping @Sendable (String) -> Void
+    ) async throws {
+        let candidates = mirrorURLs(for: rawURL)
+        guard !candidates.isEmpty else {
+            throw AppUpdaterError.invalidURL
+        }
+        var lastError: Error = AppUpdaterError.invalidURL
+        for (index, candidate) in candidates.enumerated() {
+            guard let candidateURL = URL(string: candidate) else { continue }
+            if index > 0 {
+                onStatus("Direct download failed; retrying via mirror…")
+            }
+            do {
+                try await downloadFile(from: candidateURL, to: destination, expectedSize: expectedSize, onProgress: onProgress)
+                return
+            } catch {
+                lastError = error
+                if Task.isCancelled { throw error }
+            }
+        }
+        throw lastError
+    }
+
     private static func downloadFile(
         from url: URL,
         to destination: URL,
@@ -438,15 +478,21 @@ enum AppUpdater {
     }
 
     private static func verifySHA256IfAvailable(sumsAsset: ReleaseAsset, targetName: String, fileURL: URL) async throws {
-        guard let url = URL(string: sumsAsset.browserDownloadURL) else { return }
-        var request = URLRequest(url: url, timeoutInterval: 15)
-        request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              http.statusCode == 200,
-              let text = String(data: data, encoding: .utf8) else {
-            return
+        var resolvedText: String?
+        for candidate in mirrorURLs(for: sumsAsset.browserDownloadURL) {
+            guard let url = URL(string: candidate) else { continue }
+            var request = URLRequest(url: url, timeoutInterval: 15)
+            request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               let text = String(data: data, encoding: .utf8),
+               !text.isEmpty {
+                resolvedText = text
+                break
+            }
         }
+        guard let text = resolvedText else { return }
         var expected: String?
         for line in text.split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
