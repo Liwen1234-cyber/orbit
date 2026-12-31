@@ -43,6 +43,7 @@ enum AppUpdaterError: LocalizedError {
     case invalidURL
     case badHTTPStatus(Int)
     case checksumMismatch(expected: String, actual: String)
+    case unverifiedMirrorDownload
     case extractionFailed(String)
     case invalidBundle
     case notWritable(String)
@@ -56,6 +57,8 @@ enum AppUpdaterError: LocalizedError {
             return "Download failed with HTTP \(code)."
         case .checksumMismatch(let expected, let actual):
             return "SHA-256 verification failed (expected \(expected.prefix(12)), got \(actual.prefix(12)))."
+        case .unverifiedMirrorDownload:
+            return "The update came from a mirror but could not be verified against GitHub's SHA256SUMS.txt."
         case .extractionFailed(let detail):
             return "Failed to unpack update archive: \(detail)"
         case .invalidBundle:
@@ -75,7 +78,9 @@ enum AppUpdater {
     static let latestWebURL = repoURL + "/releases/latest"
     static let expandedAssetsBaseURL = repoURL + "/releases/expanded_assets/"
     /// Direct GitHub is tried first; proxy mirrors are fallbacks when direct
-    /// access fails or stalls. SHA-256 verification still guards the payload.
+    /// access fails or stalls. A mirror is only a transport, never a trust
+    /// anchor: SHA256SUMS.txt is always fetched from GitHub directly, and a
+    /// mirror-served archive is refused when it cannot be verified.
     static let downloadMirrors = ["", "https://ghfast.top/"]
 
     static func mirrorURLs(for rawURL: String) -> [String] {
@@ -304,11 +309,17 @@ enum AppUpdater {
         do {
             onStatus("Downloading \(asset.name)…")
             let zipURL = tempRoot.appendingPathComponent(asset.name)
-            try await downloadFileWithMirrors(rawURL: asset.browserDownloadURL, to: zipURL, expectedSize: asset.size, onProgress: onProgress, onStatus: onStatus)
+            let usedMirror = try await downloadFileWithMirrors(rawURL: asset.browserDownloadURL, to: zipURL, expectedSize: asset.size, onProgress: onProgress, onStatus: onStatus)
 
+            var checksumVerified = false
             if let sumsAsset = findSHA256Asset(from: release) {
                 onStatus("Verifying SHA-256 checksum…")
-                try await verifySHA256IfAvailable(sumsAsset: sumsAsset, targetName: asset.name, fileURL: zipURL)
+                checksumVerified = try await verifySHA256IfAvailable(sumsAsset: sumsAsset, targetName: asset.name, fileURL: zipURL)
+            }
+            if usedMirror && !checksumVerified {
+                // The mirror served the archive; only GitHub's own sums can
+                // prove those bytes are the ones Orbit published.
+                throw AppUpdaterError.unverifiedMirrorDownload
             }
 
             onStatus("Unpacking Orbit.app…")
@@ -403,7 +414,7 @@ enum AppUpdater {
         expectedSize: Int64,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onStatus: @escaping @Sendable (String) -> Void
-    ) async throws {
+    ) async throws -> Bool {
         let candidates = mirrorURLs(for: rawURL)
         guard !candidates.isEmpty else {
             throw AppUpdaterError.invalidURL
@@ -416,7 +427,7 @@ enum AppUpdater {
             }
             do {
                 try await downloadFile(from: candidateURL, to: destination, expectedSize: expectedSize, onProgress: onProgress)
-                return
+                return index > 0
             } catch {
                 lastError = error
                 if Task.isCancelled { throw error }
@@ -477,22 +488,21 @@ enum AppUpdater {
         }
     }
 
-    private static func verifySHA256IfAvailable(sumsAsset: ReleaseAsset, targetName: String, fileURL: URL) async throws {
-        var resolvedText: String?
-        for candidate in mirrorURLs(for: sumsAsset.browserDownloadURL) {
-            guard let url = URL(string: candidate) else { continue }
-            var request = URLRequest(url: url, timeoutInterval: 15)
-            request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               let http = response as? HTTPURLResponse,
-               http.statusCode == 200,
-               let text = String(data: data, encoding: .utf8),
-               !text.isEmpty {
-                resolvedText = text
-                break
-            }
+    /// Verifies the downloaded archive against the release's SHA256SUMS.txt.
+    /// The sums are fetched from GitHub directly, never through a mirror: a
+    /// checksum served by the same mirror as the archive would only prove the
+    /// mirror is self-consistent. Returns whether verification actually ran.
+    private static func verifySHA256IfAvailable(sumsAsset: ReleaseAsset, targetName: String, fileURL: URL) async throws -> Bool {
+        guard let url = URL(string: sumsAsset.browserDownloadURL) else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("Orbit/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
+            return false
         }
-        guard let text = resolvedText else { return }
         var expected: String?
         for line in text.split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
@@ -504,13 +514,14 @@ enum AppUpdater {
                 break
             }
         }
-        guard let expectedSum = expected else { return }
+        guard let expectedSum = expected else { return false }
         let fileData = try Data(contentsOf: fileURL)
         let digest = SHA256.hash(data: fileData)
         let actualSum = digest.map { String(format: "%02x", $0) }.joined()
         if actualSum != expectedSum {
             throw AppUpdaterError.checksumMismatch(expected: expectedSum, actual: actualSum)
         }
+        return true
     }
 
     private static func extractZip(zipURL: URL, to destination: URL) throws {

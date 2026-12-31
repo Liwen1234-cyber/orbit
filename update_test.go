@@ -112,6 +112,28 @@ func TestUpdateMirrorURLs(t *testing.T) {
 	}
 }
 
+// A mirror is only a transport: an archive served through it must be verified
+// against GitHub's own sums, while a direct download keeps the old behaviour.
+func TestMirrorChecksumRequirement(t *testing.T) {
+	direct := "https://github.com/Liwen1234-cyber/orbit/releases/download/v1.0.2/Orbit-1.0.2-windows-amd64.zip"
+	mirrored := "https://ghfast.top/" + direct
+	if mirrorPrefixFor(direct) != "" {
+		t.Fatal("direct URL must not be treated as mirrored")
+	}
+	if mirrorPrefixFor(mirrored) != "https://ghfast.top/" {
+		t.Fatalf("mirror prefix not detected: %q", mirrorPrefixFor(mirrored))
+	}
+	if err := requireMirrorChecksum(false, false); err != nil {
+		t.Fatalf("direct download without checksum should still be allowed: %v", err)
+	}
+	if err := requireMirrorChecksum(true, true); err != nil {
+		t.Fatalf("verified mirror download should be allowed: %v", err)
+	}
+	if err := requireMirrorChecksum(true, false); err == nil {
+		t.Fatal("unverified mirror download must be refused")
+	}
+}
+
 func makeZip(t *testing.T, name string, body []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer

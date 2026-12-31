@@ -37,9 +37,13 @@ const (
 	ghReleasesWebURL   = repoURL + "/releases/latest"
 	ghExpandedAssetURL = repoURL + "/releases/expanded_assets/"
 
-	updateCheckTimeout = 4 * time.Second
-	updateCacheTTL     = 6 * time.Hour
-	updateCacheName    = "orbit-latest-version"
+	// Each lookup attempt has its own budget. A single shared deadline let a
+	// hung api.github.com consume the whole window and starve the github.com
+	// fallback — the exact case that fallback exists for.
+	updateCheckAPITimeout = 2 * time.Second
+	updateCheckWebTimeout = 3 * time.Second
+	updateCacheTTL        = 6 * time.Hour
+	updateCacheName       = "orbit-latest-version"
 )
 
 // Set through -ldflags "-X main.version=" from the git tag; see VERSIONING.md.
@@ -146,10 +150,10 @@ func writeVersionCache(path, version string) {
 // github.com /releases/latest redirect when the API returns 403/429 (common on
 // shared WARP/VPN exit IPs where the 60/hr IP quota is exhausted) or errors out.
 func fetchLatestVersion(ctx context.Context) (version string, answered bool) {
-	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
-	defer cancel()
+	apiCtx, cancelAPI := context.WithTimeout(ctx, updateCheckAPITimeout)
+	defer cancelAPI()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghLatestURL, nil)
+	req, err := http.NewRequestWithContext(apiCtx, http.MethodGet, ghLatestURL, nil)
 	if err == nil {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("User-Agent", appName+"/"+resolveVersion())
@@ -170,7 +174,9 @@ func fetchLatestVersion(ctx context.Context) (version string, answered bool) {
 			}
 		}
 	}
-	return fetchLatestVersionFromWeb(ctx)
+	webCtx, cancelWeb := context.WithTimeout(ctx, updateCheckWebTimeout)
+	defer cancelWeb()
+	return fetchLatestVersionFromWeb(webCtx)
 }
 
 // fetchLatestVersionFromWeb follows the non-rate-limited HTML redirect at

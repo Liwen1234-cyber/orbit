@@ -28,6 +28,10 @@ const (
 	ghReleaseURL   = "https://api.github.com/repos/" + repoOwner + "/" + repoName + "/releases/latest"
 	updateTimeout  = 10 * time.Minute
 	updateMinBytes = 8 << 20 // a real orbit.exe is ~20 MB; anything smaller is an error page
+	// Each release lookup attempt has its own budget: a hung api.github.com
+	// must not consume the time the github.com fallback needs.
+	releaseAPITimeout = 8 * time.Second
+	releaseWebTimeout = 12 * time.Second
 )
 
 type releaseAsset struct {
@@ -50,11 +54,11 @@ func (r *releaseInfo) Version() string { return strings.TrimPrefix(r.Tag, "v") }
 // expanded_assets HTML when the API returns 403/429 (common on shared VPN/WARP
 // exit IPs) or fails transiently.
 func fetchLatestRelease(ctx context.Context) (*releaseInfo, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+	apiCtx, cancelAPI := context.WithTimeout(ctx, releaseAPITimeout)
+	defer cancelAPI()
 
 	var apiErr error
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghReleaseURL, nil)
+	req, err := http.NewRequestWithContext(apiCtx, http.MethodGet, ghReleaseURL, nil)
 	if err == nil {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("User-Agent", appName+"/"+resolveVersion())
@@ -79,7 +83,9 @@ func fetchLatestRelease(ctx context.Context) (*releaseInfo, error) {
 		apiErr = err
 	}
 
-	if rel, err := fetchLatestReleaseFromWeb(ctx); err == nil {
+	webCtx, cancelWeb := context.WithTimeout(ctx, releaseWebTimeout)
+	defer cancelWeb()
+	if rel, err := fetchLatestReleaseFromWeb(webCtx); err == nil {
 		return rel, nil
 	} else if apiErr != nil {
 		return nil, apiErr
@@ -280,7 +286,9 @@ func parseSHA256Sums(text, assetName string) (string, bool) {
 
 // updateDownloadMirrors lists direct GitHub first, then optional proxy mirrors
 // tried only when the direct download fails (e.g. blocked or slow network).
-// SHA-256 verification still validates whatever mirror responds.
+// A mirror is only a transport, never a trust anchor: SHA256SUMS.txt is fetched
+// from GitHub directly, and a mirror-served archive is refused when it cannot
+// be verified against those sums.
 var updateDownloadMirrors = []string{"", "https://ghfast.top/"}
 
 func updateMirrorURLs(rawURL string) []string {
@@ -301,53 +309,69 @@ func updateMirrorURLs(rawURL string) []string {
 	return out
 }
 
-func verifyAssetSHA256(ctx context.Context, rel *releaseInfo, assetName string, data []byte, logf func(string)) error {
+// mirrorPrefixFor reports the mirror prefix a URL was served through, or ""
+// when it is the direct GitHub address.
+func mirrorPrefixFor(rawURL string) string {
+	for _, prefix := range updateDownloadMirrors {
+		if prefix != "" && strings.HasPrefix(rawURL, prefix) {
+			return prefix
+		}
+	}
+	return ""
+}
+
+// requireMirrorChecksum refuses a mirror-served archive that could not be
+// verified against GitHub's own SHA256SUMS.txt: the same third-party mirror
+// could otherwise serve both the archive and a matching checksum file.
+func requireMirrorChecksum(viaMirror, verified bool) error {
+	if viaMirror && !verified {
+		return fmt.Errorf("更新包来自镜像，但无法从 GitHub 直接取得 SHA256SUMS.txt 校验，已拒绝安装")
+	}
+	return nil
+}
+
+// verifyAssetSHA256 checks data against the release's SHA256SUMS.txt. The sums
+// are fetched from GitHub directly, never through a mirror: a checksum served
+// by the same mirror as the archive would only prove the mirror is
+// self-consistent. It reports whether verification actually happened.
+func verifyAssetSHA256(ctx context.Context, rel *releaseInfo, assetName string, data []byte, logf func(string)) (bool, error) {
 	sumsAsset, ok := findSHA256Sums(rel)
 	if !ok {
-		return nil
+		return false, nil
 	}
-	var body []byte
-	for _, u := range updateMirrorURLs(sumsAsset.URL) {
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		req, err := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)
-		if err != nil {
-			cancel()
-			continue
-		}
-		req.Header.Set("User-Agent", appName+"/"+resolveVersion())
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			cancel()
-			continue
-		}
-		if resp.StatusCode == http.StatusOK {
-			b, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			resp.Body.Close()
-			cancel()
-			if rerr == nil && len(b) > 0 {
-				body = b
-				break
-			}
-			continue
-		}
-		resp.Body.Close()
-		cancel()
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, sumsAsset.URL, nil)
+	if err != nil {
+		return false, nil
 	}
-	if len(body) == 0 {
-		logf("无法获取 SHA256SUMS.txt，跳过校验")
-		return nil
+	req.Header.Set("User-Agent", appName+"/"+resolveVersion())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		logf("无法从 GitHub 获取 SHA256SUMS.txt，跳过校验")
+		return false, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		logf("无法从 GitHub 获取 SHA256SUMS.txt，跳过校验")
+		return false, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil || len(body) == 0 {
+		logf("无法从 GitHub 获取 SHA256SUMS.txt，跳过校验")
+		return false, nil
 	}
 	expected, ok := parseSHA256Sums(string(body), assetName)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	sum := sha256.Sum256(data)
 	actual := hex.EncodeToString(sum[:])
 	if actual != expected {
-		return fmt.Errorf("更新包 SHA-256 校验失败（期望 %s，实际 %s）", expected[:12], actual[:12])
+		return false, fmt.Errorf("更新包 SHA-256 校验失败（期望 %s，实际 %s）", expected[:12], actual[:12])
 	}
 	logf("SHA-256 校验通过")
-	return nil
+	return true, nil
 }
 
 // downloadUpdate fetches the release archive and leaves the new program next to
@@ -371,14 +395,24 @@ func downloadUpdate(ctx context.Context, rel *releaseInfo, logf func(string)) (s
 	}
 	staged := exe + ".new"
 
-	logf(fmt.Sprintf("下载 %s（%.1f MB）…", asset.Name, float64(asset.Size)/(1<<20)))
-	data, err := fetchUpdateZip(ctx, asset.URL)
+	// The web fallback cannot report an asset size, so omit it rather than
+	// announcing a misleading "0.0 MB".
+	sizeNote := ""
+	if asset.Size > 0 {
+		sizeNote = fmt.Sprintf("（%.1f MB）", float64(asset.Size)/(1<<20))
+	}
+	logf(fmt.Sprintf("下载 %s%s…", asset.Name, sizeNote))
+	data, viaMirror, err := fetchUpdateZip(ctx, asset.URL)
 	if err != nil {
 		return "", err
 	}
 	logf(fmt.Sprintf("下载完成（%.1f MB），校验中…", float64(len(data))/(1<<20)))
 
-	if err := verifyAssetSHA256(ctx, rel, asset.Name, data, logf); err != nil {
+	verified, err := verifyAssetSHA256(ctx, rel, asset.Name, data, logf)
+	if err != nil {
+		return "", err
+	}
+	if err := requireMirrorChecksum(viaMirror, verified); err != nil {
 		return "", err
 	}
 
@@ -401,23 +435,23 @@ func downloadUpdate(ctx context.Context, rel *releaseInfo, logf func(string)) (s
 	return staged, nil
 }
 
-func fetchUpdateZip(ctx context.Context, rawURL string) ([]byte, error) {
+func fetchUpdateZip(ctx context.Context, rawURL string) ([]byte, bool, error) {
 	urls := updateMirrorURLs(rawURL)
 	if len(urls) == 0 {
-		return nil, fmt.Errorf("更新包地址为空")
+		return nil, false, fmt.Errorf("更新包地址为空")
 	}
 	var lastErr error
 	for _, u := range urls {
 		data, err := fetchOneUpdateZip(ctx, u)
 		if err == nil {
-			return data, nil
+			return data, mirrorPrefixFor(u) != "", nil
 		}
 		lastErr = err
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 	}
-	return nil, lastErr
+	return nil, false, lastErr
 }
 
 func fetchOneUpdateZip(ctx context.Context, url string) ([]byte, error) {
