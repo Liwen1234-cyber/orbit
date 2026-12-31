@@ -69,7 +69,11 @@ jobs:
           cache: true
 
       - name: Type-check SwiftUI app
-        run: swiftc -O -target arm64-apple-macosx13.0 -typecheck $(find macos/Sources -name '*.swift' | sort)
+        run: |
+          swiftc -parse-as-library -swift-version 5 -O \
+            -target arm64-apple-macosx13.0 \
+            -framework SwiftUI -framework AppKit \
+            -typecheck $(find macos/Sources -name '*.swift' | sort)
 
       - name: Build Go engine (darwin arm64 + amd64)
         run: |

@@ -13,6 +13,9 @@ import (
 func TestAppDirRefusesBundlePaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// TestMain sets XDG_CONFIG_HOME to a shared temp profile; on Linux
+	// os.UserConfigDir prefers XDG_CONFIG_HOME over HOME.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	bundleHome := filepath.Join(home, "Applications", "Orbit.app", "Contents", "Helpers")
 	t.Setenv("WARP_CLIENT_HOME", bundleHome)
 
