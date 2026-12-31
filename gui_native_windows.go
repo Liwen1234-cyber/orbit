@@ -654,9 +654,10 @@ func runNativeGUI(ctx context.Context, _ options) error {
 	go u.spinLoop()
 	go u.guardLogLoop()
 	go u.coreLogTailLoop()
-	go u.probeCore()          // stats the core, asks it which protocols it can parse
-	go u.startGeoAutoUpdate() // periodic ruleset refresh, silent unless it changes
-	u.reloadEndpoints(false)  // fast cache read on the (main) GUI goroutine
+	go u.probeCore()           // stats the core, asks it which protocols it can parse
+	go u.startGeoAutoUpdate()  // periodic ruleset refresh, silent unless it changes
+	go u.startAutoUpdateLoop() // silent update check at launch and every 24h
+	u.reloadEndpoints(false)   // fast cache read on the (main) GUI goroutine
 	// Pool refresh and latency tests are MANUAL ONLY now. Startup only reads an
 	// already cached list: no network fetch, no TCP probe, no classification.
 	u.loadVPNGateCacheOnly()

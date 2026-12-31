@@ -354,6 +354,23 @@ func (u *natUI) actionSetting(id string) {
 	case "set:autoreconnect":
 		toggle(func(s *clientSettings) { s.AutoReconnect = !s.AutoReconnect })
 		return
+	case "set:autocheckupdate":
+		next := !u.m.set.autoCheckUpdatesEnabled()
+		toggle(func(s *clientSettings) {
+			v := next
+			s.AutoCheckUpdates = &v
+		})
+		return
+	case "set:autoinstallupdate":
+		next := !u.m.set.AutoInstallUpdates
+		toggle(func(s *clientSettings) {
+			s.AutoInstallUpdates = next
+			if next && !s.autoCheckUpdatesEnabled() {
+				v := true
+				s.AutoCheckUpdates = &v
+			}
+		})
+		return
 	case "set:blockads":
 		toggle(func(s *clientSettings) { s.BlockAds = !s.BlockAds })
 		return
@@ -580,45 +597,7 @@ func (u *natUI) actionAbout(id string) {
 func (u *natUI) actionUpdate(id string) {
 	switch id {
 	case "upd:check":
-		if u.m.updBusy {
-			return
-		}
-		u.m.updBusy = true
-		u.m.updNote = tr("正在检查…")
-		u.invalidate()
-		go func() {
-			// fetchLatestVersion, not latestVersion: a manual check must not be
-			// answered from the 6h cache, or the button would lie.
-			latest, answered := fetchLatestVersion(u.ctx)
-			u.sync(func() {
-				u.m.updBusy = false
-				u.m.updChecked = true
-				u.m.updTime = time.Now()
-				switch {
-				case !answered:
-					u.m.updLatest = ""
-					u.m.updAvail = ""
-					u.m.updNote = tr("检查失败：发布页不可达（网络受限或 GitHub 被拦截）")
-				case latest == "":
-					// The repository answered and has no releases yet: saying
-					// "unreachable" here would blame the network for a version
-					// that simply does not exist.
-					u.m.updLatest = ""
-					u.m.updAvail = ""
-					u.m.updNote = tr("发布页还没有 Release，可到项目主页查看进度")
-				default:
-					u.m.updLatest = latest
-					if newerVersion(latest, resolveVersion()) {
-						u.m.updAvail = latest
-						u.m.updNote = trf("发现新版本 v%s，点「立即更新」直接安装", latest)
-					} else {
-						u.m.updAvail = ""
-						u.m.updNote = tr("已是最新版本")
-					}
-				}
-				u.invalidate()
-			})
-		}()
+		u.checkUpdatesAsync(false)
 	case "upd:install":
 		u.startUpdate()
 	case "upd:core":
@@ -627,6 +606,94 @@ func (u *natUI) actionUpdate(id string) {
 		resetCoreCapabilityCache()
 		u.addLog(tr("重新探测内核…"), false)
 		go u.probeCore()
+	}
+}
+
+// checkUpdatesAsync asks GitHub Releases for the latest tag. When silent is
+// true (startup / periodic background check), unreachable or no-release replies
+// stay quiet instead of surfacing an error on the About card.
+func (u *natUI) checkUpdatesAsync(silent bool) {
+	if u.m.updBusy {
+		return
+	}
+	u.m.updBusy = true
+	if !silent {
+		u.m.updNote = tr("正在检查…")
+		u.invalidate()
+	}
+	go func() {
+		// fetchLatestVersion, not latestVersion: a manual or scheduled check
+		// must not be answered from the 6h CLI cache, or the result would lie.
+		latest, answered := fetchLatestVersion(u.ctx)
+		u.sync(func() {
+			u.m.updBusy = false
+			u.m.updChecked = true
+			u.m.updTime = time.Now()
+			switch {
+			case !answered:
+				if !silent {
+					u.m.updLatest = ""
+					u.m.updAvail = ""
+					u.m.updNote = tr("检查失败：发布页不可达（网络受限或 GitHub 被拦截）")
+				}
+			case latest == "":
+				if !silent {
+					// The repository answered and has no releases yet: saying
+					// "unreachable" here would blame the network for a version
+					// that simply does not exist.
+					u.m.updLatest = ""
+					u.m.updAvail = ""
+					u.m.updNote = tr("发布页还没有 Release，可到项目主页查看进度")
+				}
+			default:
+				u.m.updLatest = latest
+				if newerVersion(latest, resolveVersion()) {
+					u.m.updAvail = latest
+					u.m.updNote = trf("发现新版本 v%s，点「立即更新」直接安装", latest)
+					u.addLog(trf("发现新版本 v%s", latest), false)
+					if silent && u.m.set.AutoInstallUpdates && !u.m.working && !u.m.connecting {
+						u.addLog(trf("已开启自动更新，开始下载 v%s…", latest), false)
+						u.startUpdate()
+						return
+					}
+				} else {
+					u.m.updAvail = ""
+					if !silent {
+						u.m.updNote = tr("已是最新版本")
+					}
+				}
+			}
+			u.invalidate()
+		})
+	}()
+}
+
+// startAutoUpdateLoop runs a quiet update check shortly after launch and every
+// 24 hours thereafter while AutoCheckUpdates is enabled.
+func (u *natUI) startAutoUpdateLoop() {
+	select {
+	case <-u.ctx.Done():
+		return
+	case <-time.After(5 * time.Second):
+	}
+	u.sync(func() {
+		if u.m.set.autoCheckUpdatesEnabled() {
+			u.checkUpdatesAsync(true)
+		}
+	})
+	tick := time.NewTicker(24 * time.Hour)
+	defer tick.Stop()
+	for {
+		select {
+		case <-u.ctx.Done():
+			return
+		case <-tick.C:
+			u.sync(func() {
+				if u.m.set.autoCheckUpdatesEnabled() {
+					u.checkUpdatesAsync(true)
+				}
+			})
+		}
 	}
 }
 

@@ -184,8 +184,10 @@ type clientSettings struct {
 	FinalOutbound string      `json:"final_outbound,omitempty"`
 
 	// Behaviour.
-	AutoConnect bool `json:"auto_connect"`
-	AutoStart   bool `json:"auto_start"`
+	AutoConnect        bool  `json:"auto_connect"`
+	AutoStart          bool  `json:"auto_start"`
+	AutoCheckUpdates   *bool `json:"auto_check_updates,omitempty"`
+	AutoInstallUpdates bool  `json:"auto_install_updates,omitempty"`
 
 	// ControlCode is this install's remote-control identity: derived from the
 	// machine on Windows, shown on the About page, and checked against the
@@ -207,6 +209,15 @@ type clientSettings struct {
 }
 
 const settingsName = "settings.json"
+
+// autoCheckUpdatesEnabled defaults to true when the setting has never been
+// toggled, matching standard desktop apps and the macOS client.
+func (s clientSettings) autoCheckUpdatesEnabled() bool {
+	if s.AutoCheckUpdates == nil {
+		return true
+	}
+	return *s.AutoCheckUpdates
+}
 
 func defaultSettings() clientSettings {
 	return clientSettings{

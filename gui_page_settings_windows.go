@@ -20,7 +20,7 @@ const (
 	setConnBase = 252.0 // LAN sharing off: no credential rows at all
 	setConnLan  = 376.0 // sharing on: + two credential rows and the hint line
 	setRoutingH = 408.0
-	setExitH    = 446.0
+	setExitH    = 554.0
 	setBackupH  = 86.0
 )
 
@@ -591,14 +591,19 @@ func (u *natUI) paintSetExit(c *walk.Canvas, x, y, w float64) {
 		tr("程序启动即连接上次的协议"), s.AutoConnect, true)
 	u.rowToggle(c, x, cy+316, w, "set:autoreconnect", tr("定时检查重连"),
 		tr("重连失败后每 60 秒定时巡检，若仍断开则自动再次重连"), s.AutoReconnect, true)
+	autoCheck := s.autoCheckUpdatesEnabled()
+	u.rowToggle(c, x, cy+370, w, "set:autocheckupdate", tr("自动检查更新"),
+		tr("启动后及每 24 小时静默检查 GitHub Releases"), autoCheck, true)
+	u.rowToggle(c, x, cy+424, w, "set:autoinstallupdate", tr("自动下载并安装更新"),
+		tr("发现新版本时自动下载、校验 SHA-256 并重启"), s.AutoInstallUpdates, autoCheck)
 
 	switch {
 	case s.CaptureMode == captureTun && !core.IsElevated():
-		u.txt(c, x+16, cy+370, w-32, 18, tr("TUN 需要管理员权限：请以管理员身份重新运行"), u.f.f9, th.warn)
+		u.txt(c, x+16, cy+478, w-32, 18, tr("TUN 需要管理员权限：请以管理员身份重新运行"), u.f.f9, th.warn)
 	case u.m.setDirty:
-		u.txt(c, x+16, cy+370, w-32, 18, tr("有改动：重新连接后生效"), u.f.f9, th.warn)
+		u.txt(c, x+16, cy+478, w-32, 18, tr("有改动：重新连接后生效"), u.f.f9, th.warn)
 	default:
-		u.txt(c, x+16, cy+370, w-32, 18, tr("端口、地址族与接管方式在下次连接时生效"), u.f.f8, th.faint)
+		u.txt(c, x+16, cy+478, w-32, 18, tr("端口、地址族与接管方式在下次连接时生效"), u.f.f8, th.faint)
 	}
 }
 
@@ -757,10 +762,17 @@ func (u *natUI) paintAbout(c *walk.Canvas, x, y, w float64) {
 	if u.m.updAvail != "" {
 		updID, updLabel = "upd:install", trf("立即更新到 v%s", u.m.updAvail)
 	}
+	autoUpdMode := tr("已关闭")
+	if u.m.set.AutoInstallUpdates {
+		autoUpdMode = tr("自动安装")
+	} else if u.m.set.autoCheckUpdatesEnabled() {
+		autoUpdMode = tr("仅检查")
+	}
 	u.aboutStrip(c, x, card3, w, tr("客户端更新"), [][2]string{
 		{tr("当前版本"), versionWithBuild()},
 		{tr("最新版本"), orEmpty(u.m.updLatest, tr("尚未检查"))},
 		{tr("状态"), orEmpty(u.m.updNote, tr("点击右侧按钮检查更新"))},
+		{tr("自动更新"), autoUpdMode},
 	},
 		aboutAct{"about:releases", tr("打开发布页"), false, true},
 		aboutAct{updID, updLabel, true, !u.m.updBusy},
