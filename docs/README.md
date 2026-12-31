@@ -50,11 +50,13 @@
 
 ### 看某个版本当时怎么跟用户解释的
 
-→ **`release-notes/release-notes-*.md`**
+→ **`release-notes/RELEASE-NOTES.md`**（Orbit v1.0.0 起）与 **`release-notes/release-notes-*.md`**（旧 XEHN 线）
 
 面向用户的措辞，含症状描述和实测数据。**1.1.37 起的独立说明止于 1.1.66**
 （1.1.49 / 1.1.50 是过渡版本，没有单独写，内容并入 `CHANGELOG.md`）；
-之后 Orbit 交付的修复记录见 `CHANGELOG.md` 与 git 历史。
+Orbit v1.0.0 起每个 Release 的变更说明统一写在 `release-notes/RELEASE-NOTES.md`，
+并由 `.github/workflows/release.yml` 校验后作为 GitHub Release 正文发布：
+没有对应版本的说明就不能发版。
 
 ### 找 2026-10 的架构决策依据
 
@@ -69,10 +71,11 @@
 > 它是生成物，进 git 会让每次 clone 多背 13 MB。需要时从开发者本地
 > `D:\tmp\xehn-docs-archive\` 取。
 
-`release-notes/` 是**唯一**的逐版本发布说明目录：1.0.5 → 1.1.66 全序列
+`release-notes/` 是**唯一**的逐版本发布说明目录：Orbit v1.0.0 起见 `RELEASE-NOTES.md`；
+旧 XEHN 线 1.0.5 → 1.1.66 全序列
 （68 份，1.1.36 / 1.1.49 / 1.1.50 / 1.1.61 没有独立说明）。其中 1.0.5 → 1.1.15
 是旧 XEHN Windows 编号，1.1.16 → 1.1.66 是另一条 Windows 维护线；Orbit 1.1.5 起
-的 macOS/Windows 交付记录见 `CHANGELOG.md` 与 git 历史，没有逐版本发布说明。
+的 macOS/Windows 交付记录见 `CHANGELOG.md` 与 git 历史，v1.0.0 起逐版本发布说明见 `RELEASE-NOTES.md`。
 `history/` 只放专题归档（baseline 基线、android 排查），不再按版本堆文件。
 
 ### 排查吞吐问题
@@ -93,6 +96,8 @@
 
 1. **`CHANGELOG.md` 是唯一的历史索引。** 新版本只往这里加一节，不要在别处再建一份
    版本列表 —— 两份必然走岔。
+   Orbit v1.0.0 起的面向用户发布说明写在 `release-notes/RELEASE-NOTES.md`，
+   发版前必须先为对应版本补齐「修改内容」，`scripts/check-release-notes.py` 会拦截漏写的版本。
 2. **改机器状态的代码，必须在 `ENGINEERING-NOTES.md` 4.4 的表里有一行。**
    包括「谁撤它」。加代码不加表 = 下一个人不知道要撤。
 3. **被推翻的旧结论要标注，不要删。** 例如 9.1 里「不要用固定名字」那条，

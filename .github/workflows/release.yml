@@ -25,7 +25,12 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
+      notes: ${{ steps.notes.outputs.notes }}
+      previous_tag: ${{ steps.ver.outputs.previous_tag }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - id: ver
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
@@ -35,9 +40,19 @@ jobs:
           fi
           VER="${RAW#v}"
           TAG="v${VER}"
+          PREVIOUS="$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -1 || true)"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "previous_tag=${PREVIOUS}" >> "$GITHUB_OUTPUT"
           echo "Resolved release version=${VER} tag=${TAG}"
+      - uses: actions/checkout@v4
+      - name: Verify and extract release notes
+        id: notes
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          python3 scripts/check-release-notes.py "$VERSION"
+          python3 scripts/extract-release-notes.py "$VERSION" >> "$GITHUB_OUTPUT"
 
   build-macos:
     name: Build macOS universal (.dmg, .zip, CLI)
@@ -135,7 +150,12 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Orbit ${{ needs.prepare.outputs.tag }}
-          generate_release_notes: true
+          body: |
+            ${{ needs.prepare.outputs.notes }}
+
+            ---
+
+            **对应提交**：${{ needs.prepare.outputs.previous_tag && format('https://github.com/{0}/compare/{1}...{2}', github.repository, needs.prepare.outputs.previous_tag, needs.prepare.outputs.tag) || format('https://github.com/{0}/commits/{1}', github.repository, needs.prepare.outputs.tag) }}
           draft: false
           prerelease: ${{ contains(needs.prepare.outputs.version, '-') }}
           files: release-assets/*
