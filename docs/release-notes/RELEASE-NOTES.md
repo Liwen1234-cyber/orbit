@@ -7,6 +7,31 @@
 
 ---
 
+## v1.0.3（2026-12-31）
+
+**推荐度：推荐所有用户升级（GitHub API 被限流或不可达时，检查更新与下载仍可工作）。**
+
+### 修改内容
+
+- **新增 GitHub 网页回退**：`api.github.com` 返回 403/429（共享 WARP/VPN 出口 IP 的 60 次/小时匿名配额耗尽）或请求失败时，改为读取 `github.com/<repo>/releases/latest` 的重定向拿到最新 tag，再从 `expanded_assets` 页面解析发布资产（macOS/Windows ZIP、`SHA256SUMS.txt`）。macOS 与 Windows 均已接入，检查更新不再因为 API 限流就报「不可达」。
+- **新增 ghfast.top 下载镜像**：更新包直连 GitHub 失败时重试镜像；镜像只作为传输通道，`SHA256SUMS.txt` 始终只从 GitHub 直连获取，镜像下载若无法用 GitHub 的校验和验证会被拒绝安装，避免第三方镜像同时伪造更新包和校验文件。
+- **修复回退被超时饿死**：原先 API 请求与网页回退共用同一个超时，API 卡住时回退拿到的是已过期的 context，根本不会执行——而这正是回退要解决的场景。现在每次尝试各有独立预算：版本检查 2s + 3s，发布信息 8s + 12s。
+- **版本检查缓存改名**为 `orbit-latest-version`，不再与旧的 `warpscout-latest-version` 缓存混用。
+- **修复网页回退时下载日志显示 0.0 MB**：资产大小未知时不再打印误导性的 0.0 MB。
+- **新增测试**：`parseReleaseTagFromURL`、`parseExpandedAssetsHTML` 以及「镜像下载必须能校验」规则。
+
+### 对应提交
+
+- `0a5585f` fix(updater): fall back to GitHub web redirects when API returns 403 and scope version cache
+- `e678245` feat(updater): add ghfast.top fallback mirror for release downloads and checksums
+- `7964913` fix(updater): keep web fallback alive after API timeouts and stop trusting mirror checksums
+
+### 与上一版的区别
+
+v1.0.2 在 GitHub API 被限流或不可达时，检查更新会直接失败；v1.0.3 增加了网页回退与下载镜像，并修正了回退超时与镜像校验问题。
+
+---
+
 ## v1.0.2（2026-12-31）
 
 **推荐度：推荐所有 Windows 用户升级（自动更新行为修复）；macOS 用户与 v1.0.1 一致。**
