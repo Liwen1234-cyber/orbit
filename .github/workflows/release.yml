@@ -25,7 +25,6 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
-      notes: ${{ steps.notes.outputs.notes }}
       previous_tag: ${{ steps.ver.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +51,7 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           python3 scripts/check-release-notes.py "$VERSION"
-          python3 scripts/extract-release-notes.py "$VERSION" >> "$GITHUB_OUTPUT"
+          python3 scripts/extract-release-notes.py "$VERSION" > /dev/null
 
   build-macos:
     name: Build macOS universal (.dmg, .zip, CLI)
@@ -128,6 +127,31 @@ jobs:
     needs: [prepare, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Generate release body from the release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+        run: |
+          # body_path hands the file straight to the release API, avoiding the
+          # fragile cross-job multiline-output plumbing that produced an empty
+          # body on the v1.0.4 run.
+          REPO="${GITHUB_REPOSITORY}"
+          if [[ -n "${PREVIOUS_TAG}" ]]; then
+            LINK="https://github.com/${REPO}/compare/${PREVIOUS_TAG}...v${VERSION}"
+          else
+            LINK="https://github.com/${REPO}/commits/v${VERSION}"
+          fi
+          {
+            python3 scripts/extract-release-notes.py "$VERSION" | sed '1d;$d'
+            echo
+            echo "---"
+            echo
+            echo "**对应提交**：${LINK}"
+          } > release-body.md
+          wc -c release-body.md
+          head -3 release-body.md
+
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -150,12 +174,7 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Orbit ${{ needs.prepare.outputs.tag }}
-          body: |
-            ${{ needs.prepare.outputs.notes }}
-
-            ---
-
-            **对应提交**：${{ needs.prepare.outputs.previous_tag && format('https://github.com/{0}/compare/{1}...{2}', github.repository, needs.prepare.outputs.previous_tag, needs.prepare.outputs.tag) || format('https://github.com/{0}/commits/{1}', github.repository, needs.prepare.outputs.tag) }}
+          body_path: release-body.md
           draft: false
           prerelease: ${{ contains(needs.prepare.outputs.version, '-') }}
           files: release-assets/*
