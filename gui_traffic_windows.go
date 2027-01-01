@@ -5,12 +5,12 @@ package main
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/lxn/walk"
 
 	"github.com/xhwarp/warp-client/internal/core"
+	"github.com/xhwarp/warp-client/internal/engine"
 )
 
 // This file is the home traffic card's data layer: the live application-share
@@ -25,59 +25,18 @@ import (
 // so the two real figures are never conflated.
 
 // Share category slots, indexed into natModel.shareBytes. The order matches the
-// reference legend and the donut/bar colour order in shareCats.
+// unified engine.TrafficCategory enum and the donut/bar colour order in shareCats.
 const (
-	shareStream = iota // 流媒体视频
-	shareWeb           // 网页浏览
-	shareFile          // 文件传输
-	shareGame          // 游戏加速
-	shareOther         // 其他
+	shareStream = int(engine.CategoryStream) // 流媒体视频
+	shareWeb    = int(engine.CategoryWeb)    // 网页浏览
+	shareFile   = int(engine.CategoryFile)   // 文件传输
+	shareGame   = int(engine.CategoryGame)   // 游戏加速
+	shareOther  = int(engine.CategoryOther)  // 其他
 )
 
-// Classification keyword sets. The haystack is the lowercased process, process
-// path, host, rule, rule payload and chain names of one live connection — enough
-// to place the overwhelming majority of real traffic without a geo database.
-// Order matters: a game launcher that also streams is a game, a video site is
-// streaming before it is generic web, and a download tool is file transfer.
-var (
-	streamKeys = []string{
-		"youtube", "netflix", "twitch", "bilibili", "douyin", "tiktok", "spotify",
-		"hulu", "disney", "iqiyi", "youku", "v.qq", "video", "stream", "media",
-		"plex", "emby", "jellyfin", "abema", "niconico", "wetv", "mgtv", "hbo",
-		"primevideo", "soundcloud", "podcast",
-	}
-	gameKeys = []string{
-		"steam", "epicgames", "riot", "league", "valorant", "battle.net",
-		"blizzard", "origin", "ea.com", "playstation", "xbox", "nintendo",
-		"genshin", "mihoyo", "hoyoverse", "pubg", "fortnite", "minecraft",
-		"roblox", "game", "gaming", "wow", "dota", "csgo", "apex", "overwatch",
-	}
-	fileKeys = []string{
-		"download", "torrent", "qbittorrent", "transmission", "aria2", "thunder",
-		"xunlei", "baidunetdisk", "pan.baidu", "aliyundrive", "115", "mega",
-		"dropbox", "onedrive", "drive.google", "sftp", "ftp", "rsync", "wget",
-		"curl", "idm", "fdm", "windowsupdate", "delivery", "update",
-	}
-)
-
-// classifyConn places one live connection into a share category. Game wins over
-// streaming wins over file transfer; anything else with a host is web browsing,
-// and a bare IP connection with no signal at all is "other".
+// classifyConn delegates to the unified cross-platform classifier in internal/engine.
 func classifyConn(c core.Connection) int {
-	hay := strings.ToLower(c.Metadata.Process + " " + c.Metadata.ProcessPath + " " +
-		c.Metadata.Host + " " + c.Rule + " " + c.RulePayload + " " + strings.Join(c.Chains, " "))
-	switch {
-	case containsAny(hay, gameKeys):
-		return shareGame
-	case containsAny(hay, streamKeys):
-		return shareStream
-	case containsAny(hay, fileKeys):
-		return shareFile
-	case c.Metadata.Host != "":
-		return shareWeb
-	default:
-		return shareOther
-	}
+	return int(engine.ClassifyConnection(c))
 }
 
 // shareLoop polls the core's connection table every 2s while a session is up and

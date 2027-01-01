@@ -173,95 +173,10 @@ struct RoutingRule: Codable, Identifiable, Equatable {
     /// Parses pasted v2rayN or Clash rule lines into `RoutingRule` rows.
     /// Comments (`#`, `//`) and blank lines are ignored without counting as skipped.
     static func parseBatch(_ raw: String, defaultAction: String = "direct") -> (rules: [RoutingRule], skipped: Int) {
-        let fallbackAction = actions.contains(defaultAction) ? defaultAction : "direct"
-        var parsed: [RoutingRule] = []
-        var skipped = 0
-
-        func mapClashAction(_ token: String) -> String {
-            let up = token.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            switch up {
-            case "DIRECT", "PASS": return "direct"
-            case "REJECT", "REJECT-DROP", "BLOCK": return "reject"
-            default: return "proxy"
-            }
+        if let result = EngineBridge.importRules(text: raw, defaultAction: defaultAction) {
+            return result
         }
-
-        for rawLine in raw.components(separatedBy: .newlines) {
-            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
-            var remark = ""
-            if let hashIdx = line.range(of: " #")?.lowerBound {
-                remark = String(line[line.index(hashIdx, offsetBy: 2)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                line = String(line[..<hashIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if line.isEmpty { continue }
-
-            // Strip optional YAML list prefix `- `
-            if line.hasPrefix("- ") {
-                line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-
-            // 1. Clash rule: TYPE,VALUE,ACTION[,no-resolve]
-            let parts = line.split(separator: ",", omittingEmptySubsequences: false)
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            if parts.count >= 2 {
-                let kind = parts[0].uppercased()
-                let val = parts[1]
-                let act = parts.count >= 3 && !parts[2].isEmpty ? mapClashAction(parts[2]) : fallbackAction
-                let mappedMatch: String?
-                switch kind {
-                case "DOMAIN-SUFFIX": mappedMatch = "domain-suffix"
-                case "DOMAIN": mappedMatch = "domain"
-                case "DOMAIN-KEYWORD": mappedMatch = "domain-keyword"
-                case "DOMAIN-REGEX": mappedMatch = "domain-regex"
-                case "GEOSITE": mappedMatch = "geosite"
-                case "GEOIP": mappedMatch = "geoip"
-                case "IP-CIDR", "IP-CIDR6": mappedMatch = "ip-cidr"
-                case "DST-PORT": mappedMatch = "port"
-                default: mappedMatch = nil
-                }
-                if let m = mappedMatch, !val.isEmpty {
-                    let rule = RoutingRule(remark: remark, match: m, value: val, action: act)
-                    if rule.validationMessage == nil {
-                        parsed.append(rule)
-                        continue
-                    }
-                }
-            }
-
-            // 2. v2rayN prefix syntax: domain:, full:, keyword:, regexp:, geosite:, geoip:
-            let lower = line.lowercased()
-            let v2Mappings: [(prefix: String, match: String)] = [
-                ("domain:", "domain-suffix"),
-                ("full:", "domain"),
-                ("keyword:", "domain-keyword"),
-                ("regexp:", "domain-regex"),
-                ("geosite:", "geosite"),
-                ("geoip:", "geoip"),
-            ]
-            if let hit = v2Mappings.first(where: { lower.hasPrefix($0.prefix) }) {
-                let val = String(line.dropFirst(hit.prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                let rule = RoutingRule(remark: remark, match: hit.match, value: val, action: fallbackAction)
-                if !val.isEmpty, rule.validationMessage == nil {
-                    parsed.append(rule)
-                    continue
-                }
-                skipped += 1
-                continue
-            }
-
-            // 3. Bare CIDR or bare domain fallback
-            if line.contains("/"), isValidCIDR(line) {
-                parsed.append(RoutingRule(remark: remark, match: "ip-cidr", value: line, action: fallbackAction))
-                continue
-            }
-            if !line.contains(" "), !line.contains(","), line.contains(".") {
-                parsed.append(RoutingRule(remark: remark, match: "domain-suffix", value: line, action: fallbackAction))
-                continue
-            }
-            skipped += 1
-        }
-        return (parsed, skipped)
+        return ([], 0)
     }
 
     static func isValidPortRange(_ raw: String) -> Bool {
@@ -653,60 +568,16 @@ struct OrbitConfigurationBackup: Codable {
     }
 
     func validate() throws {
-        guard format == "xehn-configuration" else {
-            throw AppError.commandFailed("This file is not an Orbit configuration backup.")
-        }
-        guard formatVersion == Self.currentFormatVersion else {
-            throw AppError.commandFailed("Unsupported Orbit configuration version. Update Orbit or export a current backup.")
-        }
-        guard (1...65535).contains(mixedPort) else {
-            throw AppError.commandFailed("The configuration contains an invalid local port.")
-        }
-        guard ["wg", "awg", "wwarp", "masque", "masque-h2", "masque-mm"].contains(baseProtocol),
-              ["wg", "awg"].contains(innerProtocol),
-              ["wg", "awg"].contains(outerProtocol) else {
-            throw AppError.commandFailed("The configuration contains an unsupported WARP protocol.")
-        }
-        guard ["warp", "subscription"].contains(exitChannel),
-              ["bypass", "global", "blacklist", "direct", "custom"].contains(routeMode),
-              ["auto", "proxy", "direct", "reject"].contains(finalOutbound),
-              ["delay", "name"].contains(nodeSort),
-              [0, 6, 12, 24].contains(autoUpdateHours) else {
-            throw AppError.commandFailed("The configuration contains an unsupported routing or refresh option.")
-        }
-        guard subscriptions.count <= 100,
-              Set(subscriptions.map { $0.id }).count == subscriptions.count,
-              subscriptions.allSatisfy({ !$0.id.isEmpty }),
-              routingRules.count <= 500,
-              Set(routingRules.map { $0.id }).count == routingRules.count else {
-            throw AppError.commandFailed("The configuration contains too many, duplicate, or malformed profiles or routing rules.")
-        }
-        for profile in subscriptions {
-            guard !profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  profile.name.count <= 200, profile.url.count <= 8192,
-                  profile.nodeCount >= 0,
-                  let components = URLComponents(string: profile.url),
-                  ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
-                  let host = components.host, !host.isEmpty else {
-                throw AppError.commandFailed("A subscription profile has an invalid URL. Only HTTP and HTTPS subscription URLs are accepted.")
-            }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(self)
+        do {
+            try EngineBridge.validateBackup(data: data)
+        } catch {
+            throw AppError.commandFailed(error.localizedDescription)
         }
         if !subscriptions.isEmpty && !subscriptions.contains(where: { $0.id == activeSubscriptionID }) {
             throw AppError.commandFailed("The selected subscription profile does not exist in this backup.")
-        }
-        for rule in routingRules where rule.enabled {
-            guard RoutingRule.matches.contains(rule.match),
-                  RoutingRule.actions.contains(rule.action),
-                  !rule.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  rule.value.count <= 4096 else {
-                throw AppError.commandFailed("A routing rule has an unsupported match, action, or empty value.")
-            }
-            if rule.match == "port", !RoutingRule.isValidPortRange(rule.value) {
-                throw AppError.commandFailed("A routing rule has an invalid destination port or range.")
-            }
-            if rule.match == "ip-cidr", !RoutingRule.isValidCIDR(rule.value) {
-                throw AppError.commandFailed("A routing rule has an invalid IP network.")
-            }
         }
     }
 }

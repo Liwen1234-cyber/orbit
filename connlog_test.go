@@ -37,7 +37,7 @@ func TestParseConnLogProxyGroupWithSpaces(t *testing.T) {
 	if e.Destination != "api.example.org:443" || e.Rule != "GeoSite(geolocation-!cn)" {
 		t.Fatalf("destination=%q rule=%q", e.Destination, e.Rule)
 	}
-	if got := e.targetText(); got != "TCP  api.example.org:443  →  SUB-EXIT[Demo Node JP 01]  ·  GeoSite(geolocation-!cn)" {
+	if got := e.TargetText(); got != "TCP  api.example.org:443  →  SUB-EXIT[Demo Node JP 01]  ·  GeoSite(geolocation-!cn)" {
 		t.Fatalf("targetText=%q", got)
 	}
 }

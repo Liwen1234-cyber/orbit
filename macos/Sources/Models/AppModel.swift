@@ -826,14 +826,11 @@ final class AppModel: ObservableObject {
 
     func sampleTraffic() {
         guard connected, apiPort > 0 else { return }
-        guard let url = URL(string: "http://127.0.0.1:\(apiPort)/connections") else { return }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 2
-        URLSession.shared.dataTask(with: request) { data, _, _ in
-            guard let data,
-                  let totals = try? JSONDecoder().decode(TrafficTotals.self, from: data) else { return }
-            Task { @MainActor in AppModel.active?.applyTraffic(totals) }
-        }.resume()
+        let port = apiPort
+        Task {
+            guard let totals = await EngineBridge.queryTraffic(apiPort: port) else { return }
+            await MainActor.run { AppModel.active?.applyTraffic(totals) }
+        }
     }
 
     private func applyTraffic(_ totals: TrafficTotals) {
@@ -2602,24 +2599,12 @@ final class AppModel: ObservableObject {
         externalCountry = ""
         exitCheckNote = ""
         let port = mixedPort
-        let executable = URL(fileURLWithPath: "/usr/bin/curl")
-        let environment = clientEnvironment
         Task {
             do {
-                let result = try await CommandRunner.run(
-                    executable: executable,
-                    arguments: ["-s", "-m", "12", "-x", "http://127.0.0.1:\(port)", "https://ipinfo.io/json"],
-                    environment: environment,
-                    output: { _ in }
-                )
-                guard let data = result.stdout.data(using: .utf8),
-                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let ip = object["ip"] as? String, !ip.isEmpty else {
-                    throw AppError.commandFailed(result.stdout.isEmpty ? "No answer through the tunnel." : result.failureText)
-                }
-                externalIP = ip
-                externalCountry = (object["country"] as? String) ?? ""
-                if let city = object["city"] as? String, !city.isEmpty {
+                let info = try await EngineBridge.checkExitIP(port: port)
+                externalIP = info.ip
+                externalCountry = info.country ?? ""
+                if let city = info.city, !city.isEmpty {
                     externalCountry = externalCountry.isEmpty ? city : "\(externalCountry) · \(city)"
                 }
             } catch {
@@ -2807,50 +2792,18 @@ final class AppModel: ObservableObject {
             connectionLogBuffer.removeAll(keepingCapacity: true)
             return
         }
-        let path = coreLogURL
-        guard let handle = try? FileHandle(forReadingFrom: path) else { return }
-        defer { try? handle.close() }
-        let size = Self.fileSize(path)
-        if size < connectionLogOffset {
-            // The log was replaced or truncated; read it from the start.
-            connectionLogOffset = 0
-            connectionLogBuffer.removeAll(keepingCapacity: true)
-        }
-        guard size > connectionLogOffset else { return }
-        do {
-            try handle.seek(toOffset: connectionLogOffset)
-        } catch {
-            return
-        }
-        // Read a bounded chunk per tick: after App Nap or a stalled UI a busy
-        // session may have grown core.log by tens of MB, and draining all of
-        // it synchronously on the main actor would freeze the window.
-        guard let data = try? handle.read(upToCount: 1 << 20), !data.isEmpty else { return }
-        connectionLogOffset += UInt64(data.count)
-        connectionLogBuffer.append(contentsOf: data)
-        var newEntries: [ConnLogEntry] = []
-        var lineStart = 0
-        // Split on newline bytes before decoding, so only complete lines are
-        // decoded and a UTF-8 sequence split across reads stays intact.
-        for i in 0..<connectionLogBuffer.count where connectionLogBuffer[i] == 0x0A {
-            let line = String(decoding: connectionLogBuffer[lineStart..<i], as: UTF8.self)
-            lineStart = i + 1
-            if let entry = ConnectionLogParser.parse(line) {
-                newEntries.append(entry)
-            }
-        }
-        if lineStart > 0 {
-            connectionLogBuffer.removeFirst(lineStart)
-        }
-        // A malformed/oversized line must not pin the tail buffer forever.
-        if connectionLogBuffer.count > 1_000_000 {
-            connectionLogBuffer.removeAll(keepingCapacity: true)
-        }
-        guard !newEntries.isEmpty else { return }
-        // One @Published assignment per poll: appending row by row would fire
-        // objectWillChange for every line in a burst.
+        let path = coreLogURL.path
+        let size = Self.fileSize(coreLogURL)
+        if size == connectionLogOffset { return }
+        guard let result = EngineBridge.tailConnectionLog(
+            file: path,
+            offset: connectionLogOffset,
+            max: Self.connectionLogLimit
+        ) else { return }
+        connectionLogOffset = result.nextOffset
+        guard !result.entries.isEmpty else { return }
         var updated = connectionLogs
-        updated.append(contentsOf: newEntries)
+        updated.append(contentsOf: result.entries)
         if updated.count > Self.connectionLogLimit {
             updated.removeFirst(updated.count - Self.connectionLogLimit)
         }

@@ -50,9 +50,13 @@ ls xehn/*.go | sed 's|.*/||' | cut -d_ -f1 | sort | uniq -c | sort -rn
 
 | 目录 | 职责 | 是否入库 |
 |---|---|---|
+| `internal/platform` | 统一跨平台 OS 抽象层：Windows (WinINET)、macOS (`networksetup`)、Linux (GNOME `gsettings` / KDE `kwriteconfig`) 系统代理、权限与目录能力 | 是 |
+| `internal/engine` | 统一运行时引擎：流量分类与速率采样、出口 IP 探测、跨平台 Doctor 诊断（供 Windows GUI、macOS SwiftUI、Linux 前端与 `orbit engine` 共用） | 是 |
+| `internal/updater` | 统一跨平台更新引擎：GitHub Release API + Web 重定向兜底、镜像回退、SHA-256 直连校验、多平台资产匹配（Windows / macOS / Linux） | 是 |
+| `internal/connlog` | 统一连接日志解析与增量 tail 引擎（供 Windows GUI、macOS SwiftUI 与 Linux 前端共用） | 是 |
 | `internal/core` | 核心进程管理、配置校验（`mihomo -t`）、geo 数据、下载、提权、WinTUN | 是 |
 | `internal/cache` | 扫描结果与账号缓存（6 小时 TTL） | 是 |
-| `macos/` | 模块化 SwiftUI 前端 `macos/Sources/` + 图标生成脚本 | 是 |
+| `macos/` | 轻量 SwiftUI 前端 `macos/Sources/`（通过 `EngineBridge.swift` 调用统一 Go 引擎 `orbit engine`）+ 图标生成脚本 | 是 |
 | `build/` | 构建与打包脚本；`macos-install-notes.txt` 是 DMG 内说明 | 是 |
 | `docs/` | 全部文档，索引进 `docs/README.md` | 是 |
 | `tools/` | 辅助程序（`mklogo` 生成图标、`vpnpool` 采集中继、`diagnose` 诊断脚本） | 是 |

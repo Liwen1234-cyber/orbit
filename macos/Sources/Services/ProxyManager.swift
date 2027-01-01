@@ -7,38 +7,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 
-struct ProxyOwner: Codable {
-    let entries: [ProxyEntry]
-    let port: Int
-    // Original per-service bypass list, captured before Orbit extends it. Older
-    // owner records have no such key, so it stays optional.
-    let bypass: [String: [String]]?
-    // Services whose PAC URL or auto-discovery Orbit switched off for the session.
-    // Another VPN client (nthLink, a corporate profile) leaves these behind, and
-    // a PAC URL wins over the manual proxy — refusing to connect then looks like
-    // "connected but nothing goes through the tunnel", so they are taken over.
-    let pacServices: [String]?
-    let discoveryServices: [String]?
-}
-
-struct ProxyEntry: Codable {
-    let service: String
-    let kindIndex: Int
-    let server: String
-    let port: Int
-}
-
 struct ProxyConfig {
     let enabled: Bool
     let server: String
     let port: Int
     let authenticated: Bool
-
-    var hasCustomSettings: Bool {
-        if enabled || authenticated { return true }
-        if server.isEmpty || server == "(null)" { return port > 0 }
-        return !(server == "127.0.0.1" && port > 0)
-    }
 }
 
 enum ProxyManager {
@@ -146,7 +119,6 @@ enum ProxyManager {
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
-    private static let ownerFile = "macos-system-proxy.json"
     private static let dnsOwnerFile = "dns-owner.json"
     private static let proxyKinds: [(getCommand: String, setCommand: String, stateCommand: String)] = [
         ("-getwebproxy", "-setwebproxy", "-setwebproxystate"),
@@ -295,92 +267,43 @@ enum ProxyManager {
     }
 
     static func hasOwnerFile(supportURL: URL) -> Bool {
-        FileManager.default.fileExists(atPath: supportURL.appendingPathComponent(ownerFile).path)
+        EngineBridge.hasProxyOwner(supportURL: supportURL)
     }
 
     static func dnsOwned(supportURL: URL) -> Bool {
         FileManager.default.fileExists(atPath: supportURL.appendingPathComponent(dnsOwnerFile).path)
     }
 
-    // Atomic connect-time network configuration: applies system proxy and (optionally)
-    // host DNS takeover in ONE sudo transaction instead of dozens of sequential
-    // networksetup reads and two separate sudo invocations.
+    // Atomic connect-time network configuration: delegates ALL system proxy
+    // conflict checking, ownership persistence, bypass merging, and command
+    // generation to Go's unified `internal/platform/proxy_darwin.go` engine via
+    // `EngineBridge.planProxySet`. Swift only executes the returned commands in
+    // one sudo/osascript transaction alongside optional host DNS takeover.
     static func enableSessionNetwork(port: Int, enableDNS: Bool, supportURL: URL) throws {
         guard port > 0 && port < 65536 else { throw AppError.proxy("Invalid local proxy port.") }
         if hasOwnerFile(supportURL: supportURL) || dnsOwned(supportURL: supportURL) {
             try restoreSessionNetwork(supportURL: supportURL, dnsRelayPID: nil)
         }
-        let services = try targetSnapshots()
-        guard !services.isEmpty else { throw AppError.proxy("No enabled macOS network services were found.") }
 
-        var previousEntries: [ProxyEntry] = []
-        var previousBypass: [String: [String]] = [:]
-        var pacServices: [String] = []
-        var discoveryServices: [String] = []
-        var previousDNS: [String: [String]] = [:]
-
-        for svc in services {
-            for (index, config) in svc.proxies.enumerated() {
-                if config.enabled || config.hasCustomSettings {
-                    let isLocal = config.server == "127.0.0.1" || config.server.lowercased() == "localhost"
-                    guard isLocal, config.enabled, (1...65535).contains(config.port) else {
-                        throw AppError.proxy("The \(svc.name) service already has proxy settings (\(config.server):\(config.port)). Orbit left them untouched. Turn them off or disable “Use macOS system proxy” and connect with your own proxy configuration.")
-                    }
-                }
-                previousEntries.append(ProxyEntry(
-                    service: svc.name,
-                    kindIndex: index,
-                    server: (config.server.isEmpty || config.server == "(null)") ? "" : config.server,
-                    port: config.port
-                ))
-            }
-            if svc.autoProxyEnabled { pacServices.append(svc.name) }
-            if svc.autodiscoveryEnabled { discoveryServices.append(svc.name) }
-            previousBypass[svc.name] = svc.bypass
-            if enableDNS {
-                previousDNS[svc.name] = svc.dnsServers
-            }
+        let plan: EngineBridge.ProxyCommandPlan
+        do {
+            plan = try EngineBridge.planProxySet(port: port, supportURL: supportURL)
+        } catch {
+            throw AppError.proxy(error.localizedDescription)
         }
 
-        let owner = ProxyOwner(
-            entries: previousEntries,
-            port: port,
-            bypass: previousBypass,
-            pacServices: pacServices,
-            discoveryServices: discoveryServices
-        )
-        let ownerURL = supportURL.appendingPathComponent(ownerFile)
-        try JSONEncoder().encode(owner).write(to: ownerURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ownerURL.path)
-
+        var lines: [String] = plan.commands.map { networksetupLine($0) }
         if enableDNS {
+            let services = try targetSnapshots()
+            var previousDNS: [String: [String]] = [:]
+            for svc in services {
+                previousDNS[svc.name] = svc.dnsServers
+                lines.append(networksetupLine(["-setdnsservers", svc.name, "127.0.0.1"]))
+            }
             let dnsOwner = DNSOwner(servers: previousDNS)
             let dnsURL = supportURL.appendingPathComponent(dnsOwnerFile)
             try JSONEncoder().encode(dnsOwner).write(to: dnsURL, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dnsURL.path)
-        }
-
-        var lines: [String] = []
-        for svc in services {
-            // -setwebproxy / -setsecurewebproxy / -setsocksfirewallproxy already
-            // enable the proxy on macOS; omitting redundant -set*proxystate on
-            // cuts SCPreferences commits nearly in half.
-            for kind in proxyKinds {
-                lines.append(networksetupLine([kind.setCommand, svc.name, "127.0.0.1", String(port)]))
-            }
-            let merged = mergedBypass(previousBypass[svc.name] ?? [])
-            lines.append(networksetupLine(["-setproxybypassdomains", svc.name] + merged))
-            if pacServices.contains(svc.name) {
-                lines.append(networksetupLine(["-setautoproxystate", svc.name, "off"]))
-            }
-            if discoveryServices.contains(svc.name) {
-                lines.append(networksetupLine(["-setproxyautodiscovery", svc.name, "off"]))
-            }
-            if enableDNS {
-                lines.append(networksetupLine(["-setdnsservers", svc.name, "127.0.0.1"]))
-            }
-        }
-        if enableDNS {
             lines += flushLines()
         }
 
@@ -392,67 +315,22 @@ enum ProxyManager {
         }
     }
 
-    // Atomic disconnect-time network cleanup: restores owned proxies, restores owned
-    // DNS servers, flushes the DNS cache, and stops the root DNS relay in ONE sudo
-    // invocation and with ONE <1 ms plist read instead of dozens of subprocesses.
+    // Atomic disconnect-time network cleanup: delegates ownership-safe proxy
+    // restoration planning to Go's `EngineBridge.planProxyRestore`, then
+    // executes proxy restore, DNS restore, cache flush, and root DNS relay
+    // teardown in ONE sudo invocation.
     static func restoreSessionNetwork(supportURL: URL, dnsRelayPID: Int32?, cliURL: URL? = nil) throws {
-        let proxyOwnerURL = supportURL.appendingPathComponent(ownerFile)
         let dnsOwnerURL = supportURL.appendingPathComponent(dnsOwnerFile)
-        let hasProxy = FileManager.default.fileExists(atPath: proxyOwnerURL.path)
+        let proxyPlan = try? EngineBridge.planProxyRestore(supportURL: supportURL)
+        let hasProxy = proxyPlan?.hasOwner == true
         let hasDNS = FileManager.default.fileExists(atPath: dnsOwnerURL.path)
         let relayToKill = (dnsRelayPID ?? 0) > 1 ? dnsRelayPID : nil
 
         guard hasProxy || hasDNS || relayToKill != nil else { return }
 
         var lines: [String] = []
-
-        if hasProxy {
-            let data = try Data(contentsOf: proxyOwnerURL)
-            let owner = try JSONDecoder().decode(ProxyOwner.self, from: data)
-            guard !owner.entries.isEmpty, (1..<65536).contains(owner.port),
-                  owner.entries.allSatisfy({ proxyKinds.indices.contains($0.kindIndex) && (0...65535).contains($0.port) }) else {
-                throw AppError.proxy("The saved Orbit proxy-ownership record is invalid; refusing to stop the tunnel until network settings can be reviewed.")
-            }
-
-            let snapshotByName: [String: ServiceSnapshot]? = loadSystemConfigurationSnapshot().map { list in
-                Dictionary(uniqueKeysWithValues: list.map { ($0.name, $0) })
-            }
-
-            var releasedServices: [String] = []
-            for entry in owner.entries {
-                let kind = proxyKinds[entry.kindIndex]
-                func owns(_ cfg: ProxyConfig) -> Bool {
-                    cfg.enabled && cfg.server == "127.0.0.1" && cfg.port == owner.port
-                }
-                var stillOwned = false
-                if let snap = snapshotByName?[entry.service],
-                   snap.proxies.indices.contains(entry.kindIndex),
-                   owns(snap.proxies[entry.kindIndex]) {
-                    stillOwned = true
-                } else if let live = try? proxyConfig(service: entry.service, get: kind.getCommand),
-                          owns(live) {
-                    // Fallback to live networksetup query in case preferences.plist
-                    // has not flushed to disk yet right after enableSessionNetwork.
-                    stillOwned = true
-                }
-                guard stillOwned else { continue }
-                if !entry.server.isEmpty, entry.port > 0 {
-                    lines.append(networksetupLine([kind.setCommand, entry.service, entry.server, String(entry.port)]))
-                }
-                lines.append(networksetupLine([kind.stateCommand, entry.service, "off"]))
-                if !releasedServices.contains(entry.service) { releasedServices.append(entry.service) }
-            }
-            for service in releasedServices {
-                if let original = owner.bypass?[service] {
-                    lines.append(networksetupLine(["-setproxybypassdomains", service] + (original.isEmpty ? [""] : original)))
-                }
-                if owner.pacServices?.contains(service) == true {
-                    lines.append(networksetupLine(["-setautoproxystate", service, "on"]))
-                }
-                if owner.discoveryServices?.contains(service) == true {
-                    lines.append(networksetupLine(["-setproxyautodiscovery", service, "on"]))
-                }
-            }
+        if let proxyPlan, proxyPlan.hasOwner {
+            lines.append(contentsOf: proxyPlan.commands.map { networksetupLine($0) })
         }
 
         if hasDNS {
@@ -480,7 +358,7 @@ enum ProxyManager {
         if !lines.isEmpty {
             try runPrivilegedRaw(lines, prompt: "Orbit needs permission to restore the macOS network settings it changed.")
         }
-        if hasProxy { try? FileManager.default.removeItem(at: proxyOwnerURL) }
+        if hasProxy { EngineBridge.clearProxyOwner(supportURL: supportURL) }
         if hasDNS { try? FileManager.default.removeItem(at: dnsOwnerURL) }
     }
 
@@ -687,21 +565,6 @@ enum ProxyManager {
             domains.append(line)
         }
         return domains
-    }
-
-    private static let defaultBypass = [
-        "localhost", "127.0.0.1", "::1", "*.local",
-        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"
-    ]
-
-    private static func mergedBypass(_ original: [String]) -> [String] {
-        var seen = Set(original.map { $0.lowercased() })
-        var merged = original
-        for domain in defaultBypass where !seen.contains(domain.lowercased()) {
-            merged.append(domain)
-            seen.insert(domain.lowercased())
-        }
-        return merged
     }
 
     private static func networksetupLine(_ arguments: [String]) -> String {

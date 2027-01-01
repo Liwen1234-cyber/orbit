@@ -2,29 +2,48 @@
 
 package core
 
-import "errors"
+import (
+	"errors"
 
-type ProxySnapshot struct{}
+	"github.com/xhwarp/warp-client/internal/platform"
+)
+
+// ProxySnapshot aliases the unified cross-platform snapshot on macOS, Linux,
+// and other non-Windows targets so core connect/disconnect/watchdog flows
+// manage system proxies identically across OSes.
+type ProxySnapshot = platform.ProxySnapshot
 
 func SetSystemProxy(port int) (*ProxySnapshot, error) {
-	return nil, errors.New("core: system proxy is only supported on Windows")
+	return platform.SetSystemProxy(port)
 }
 
-func UnsetSystemProxy(*ProxySnapshot) error { return nil }
+func UnsetSystemProxy(snap *ProxySnapshot) error {
+	return platform.UnsetSystemProxy(snap)
+}
 
-// ReadProxySnapshot has nothing to read off Windows, and returning nil is the
-// honest answer: callers treat nil as "there was no proxy to preserve".
-func ReadProxySnapshot() *ProxySnapshot { return nil }
+func ReadProxySnapshot() *ProxySnapshot {
+	return platform.ReadProxySnapshot()
+}
 
-func SystemProxyEnabledAt(port int) bool { return false }
+func SystemProxyEnabledAt(port int) bool {
+	return platform.SystemProxyEnabledAt(port)
+}
 
-func SystemProxyPointsElsewhere(port int) bool { return false }
+func SystemProxyPointsElsewhere(port int) bool {
+	return platform.SystemProxyPointsElsewhere(port)
+}
 
-func ClearSystemProxy() error { return nil }
+func ClearSystemProxy() error {
+	return platform.ClearSystemProxy()
+}
 
-func DetectProxyBlocker() string { return "" }
+func DetectProxyBlocker() string {
+	return platform.DetectProxyBlocker()
+}
 
-func IsElevated() bool { return false }
+func IsElevated() bool {
+	return platform.IsElevated()
+}
 
 func SetSystemProxyElevated(port int) error {
 	return errors.New("core: elevated proxy helper is only supported on Windows")

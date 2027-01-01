@@ -296,6 +296,11 @@ func main() {
 		// start. Not in the command list on purpose either.
 		os.Exit(runWatchdogCmd(os.Args[2:]))
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "engine" {
+		// Unified cross-platform JSON engine API / CLI bridge consumed by
+		// desktop frontends on Windows, macOS, and Linux.
+		os.Exit(runEngineDispatch(os.Args[2:]))
+	}
 	switch os.Args[1] {
 	case "-h", "-help", "--help", "help":
 		rootUsage(os.Stdout)

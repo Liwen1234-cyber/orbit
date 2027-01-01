@@ -261,7 +261,7 @@ func (u *natUI) paintFlowLog(c *walk.Canvas, x, y, w float64) {
 		pill := u.r(x+84, ly+3, 58, lineH-6)
 		u.fillRound(c, pillBg, pill, 5)
 		u.textC(c, tag, u.f.f8, pillCol, pill)
-		u.txt(c, x+150, ly, w-166, lineH, e.targetText(), u.f.fmono, th.text)
+		u.txt(c, x+150, ly, w-166, lineH, e.TargetText(), u.f.fmono, th.text)
 		ly += lineH
 	}
 	u.paintLogScrollbar(c, x, y, w, h)
@@ -283,7 +283,7 @@ func (u *natUI) connLogText() string {
 		b.WriteString("[")
 		b.WriteString(tag)
 		b.WriteString("] ")
-		b.WriteString(e.targetText())
+		b.WriteString(e.TargetText())
 		b.WriteString("\r\n")
 	}
 	return b.String()

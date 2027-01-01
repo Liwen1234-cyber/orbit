@@ -661,3 +661,152 @@ func tunnelProbeRules(egress string) []string {
 	}
 	return out
 }
+
+// parseRuleBatch parses pasted Clash (`TYPE,VALUE,ACTION[,no-resolve]`),
+// v2rayN (`domain:`, `full:`, `keyword:`, `regexp:`, `geosite:`, `geoip:`),
+// and bare domain/CIDR lines into validated RuleEntry rows. It is the single
+// canonical batch-import parser shared by Windows, macOS, and Linux frontends.
+func parseRuleBatch(raw, defaultAction string) (parsed []RuleEntry, skipped int) {
+	fallbackAction, err := normalizeRuleAction(defaultAction)
+	if err != nil {
+		fallbackAction = ruleActionDirect
+	}
+	parsed = []RuleEntry{}
+
+	mapClashAction := func(tok string) string {
+		switch strings.ToUpper(strings.TrimSpace(tok)) {
+		case "DIRECT", "PASS":
+			return ruleActionDirect
+		case "REJECT", "REJECT-DROP", "BLOCK":
+			return ruleActionReject
+		default:
+			return ruleActionProxy
+		}
+	}
+
+	v2Mappings := []struct {
+		prefix string
+		match  string
+	}{
+		{"domain:", matchDomainSuffix},
+		{"full:", matchDomainExact},
+		{"keyword:", matchDomainKeyword},
+		{"regexp:", matchDomainRegex},
+		{"geosite:", matchGeosite},
+		{"geoip:", matchGeoIP},
+	}
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		remark := ""
+		if idx := strings.Index(line, " #"); idx >= 0 {
+			remark = strings.TrimSpace(line[idx+2:])
+			line = strings.TrimSpace(line[:idx])
+		}
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "- ") {
+			line = strings.TrimSpace(line[2:])
+		}
+
+		// 1. Clash rule: TYPE,VALUE[,ACTION[,no-resolve]]
+		parts := strings.Split(line, ",")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		if len(parts) >= 2 {
+			kind := strings.ToUpper(parts[0])
+			val := parts[1]
+			act := fallbackAction
+			if len(parts) >= 3 && parts[2] != "" {
+				act = mapClashAction(parts[2])
+			}
+			var mappedMatch string
+			switch kind {
+			case "DOMAIN-SUFFIX":
+				mappedMatch = matchDomainSuffix
+			case "DOMAIN":
+				mappedMatch = matchDomainExact
+			case "DOMAIN-KEYWORD":
+				mappedMatch = matchDomainKeyword
+			case "DOMAIN-REGEX":
+				mappedMatch = matchDomainRegex
+			case "GEOSITE":
+				mappedMatch = matchGeosite
+			case "GEOIP":
+				mappedMatch = matchGeoIP
+			case "IP-CIDR", "IP-CIDR6":
+				mappedMatch = matchCIDR
+			case "DST-PORT":
+				mappedMatch = matchPort
+			}
+			if mappedMatch != "" && val != "" {
+				if norm, err := normalizeRule(RuleEntry{
+					Match:  mappedMatch,
+					Value:  val,
+					Action: act,
+					Remark: remark,
+				}); err == nil {
+					parsed = append(parsed, norm)
+					continue
+				}
+			}
+		}
+
+		// 2. v2rayN prefix syntax: domain:, full:, keyword:, regexp:, geosite:, geoip:
+		lower := strings.ToLower(line)
+		matchedV2 := false
+		for _, m := range v2Mappings {
+			if strings.HasPrefix(lower, m.prefix) {
+				matchedV2 = true
+				val := strings.TrimSpace(line[len(m.prefix):])
+				if val != "" {
+					if norm, err := normalizeRule(RuleEntry{
+						Match:  m.match,
+						Value:  val,
+						Action: fallbackAction,
+						Remark: remark,
+					}); err == nil {
+						parsed = append(parsed, norm)
+						break
+					}
+				}
+				skipped++
+				break
+			}
+		}
+		if matchedV2 {
+			continue
+		}
+
+		// 3. Bare CIDR or bare domain fallback
+		if strings.Contains(line, "/") {
+			if norm, err := normalizeRule(RuleEntry{
+				Match:  matchCIDR,
+				Value:  line,
+				Action: fallbackAction,
+				Remark: remark,
+			}); err == nil {
+				parsed = append(parsed, norm)
+				continue
+			}
+		}
+		if !strings.Contains(line, " ") && !strings.Contains(line, ",") && strings.Contains(line, ".") {
+			if norm, err := normalizeRule(RuleEntry{
+				Match:  matchDomainSuffix,
+				Value:  line,
+				Action: fallbackAction,
+				Remark: remark,
+			}); err == nil {
+				parsed = append(parsed, norm)
+				continue
+			}
+		}
+		skipped++
+	}
+	return parsed, skipped
+}
