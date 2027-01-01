@@ -7,6 +7,31 @@
 
 ---
 
+## v1.0.4（2027-01-01）
+
+**推荐度：推荐所有用户升级（引擎/UI 解耦重构：三平台共享一份 Go 实现，新增 Linux 系统代理与 HTTP 引擎 API）。**
+
+### 修改内容
+
+- **引擎/UI 解耦（架构重构）**：把原先散落在 Windows GUI 与 macOS app 各自实现里的业务逻辑收拢为四个统一 Go 包——`internal/platform`（系统代理/目录/能力抽象）、`internal/updater`（Release API + 网页回退 + 镜像 + SHA-256）、`internal/connlog`（连接日志解析与增量 tail）、`internal/engine`（流量分类采样、出口 IP 探测、Doctor 诊断）。净减约 1000 行重复代码，并全部配套单元测试。
+- **新增 `orbit engine <action>` JSON 子命令**：`info`、`update-check/download`、`connlog-tail`、`rules-import/validate`、`backup-validate/export/import`、`settings-get/set`、`traffic`、`exit-ip`、`doctor`、`proxy-*` 等 20+ 动作，全部输出结构化 JSON，供桌面前端与脚本共用。
+- **新增本地 HTTP 引擎 API（`orbit engine serve`）**：仅监听 127.0.0.1、Bearer token 鉴权、优雅关停；对外暴露 `/v1/health`、`/v1/settings`、`/v1/connlog`、`/v1/rules/*`、`/v1/backup/*`、`/v1/traffic`、`/v1/exit-ip`、`/v1/doctor` 等端点，为 Web 面板与 Linux 服务器形态铺路。
+- **系统代理所有权语义三端统一**：接管前校验（已有非本地/认证代理、禁用但配置过自定义、GNOME PAC 模式一律拒绝覆盖）；磁盘所有权记录（`OwnedPort` + 接管前快照，崩溃自愈）；断开只恢复仍指向 Orbit 的条目，用户中途手动改过的设置原样保留；`ClearSystemProxy` 无所有权记录时不做任何操作。
+- **macOS 代理收敛为「引擎算、Swift 执行」**：新增 `ProxyCommandPlan`——Go 完成校验、所有权记录与 `networksetup` 命令生成（`proxy-plan-set/restore`），Swift 只在原有的一次 sudo 事务里执行命令并保留 app 特有的 DNS 接管/恢复；命令构建从此只有一份实现。
+- **新增 Linux 桌面系统代理支持**：GNOME（gsettings）与 KDE（kwriteconfig5/6）后端，具备与 macOS 相同的冲突拒设与所有权语义；设置中途失败会强制回滚到接管前基线，不留半套配置。
+- **安全加固**：`/v1/connlog` 限制只能读应用自身的 `core.log`（原先可传任意路径，构成任意文件读取）；`serve` 拒绝非回环监听地址（API 会暴露含订阅 token 的设置）；镜像下载若无法用 GitHub 直连的 SHA256SUMS.txt 校验则拒绝安装（沿袭 v1.0.3）。
+- **macOS 前端瘦身**：`AppUpdater.swift` 557 → 251 行（Release 发现/下载/校验移交引擎，仅保留 macOS 特有的解包与重启）；连接日志、流量、出口 IP 改经 `EngineBridge` 调用统一实现。
+
+### 对应提交
+
+- 本版本为解耦重构主提交，含 `internal/{platform,updater,connlog,engine}`、`engine.go` 与 `macos/Sources/Services/EngineBridge.swift` 新增及各前端适配。
+
+### 与上一版的区别
+
+v1.0.3 是修复型版本；v1.0.4 是架构型版本——功能列表几乎不变，但 Windows/macOS（以及未来的 Linux）共享同一份引擎实现，修复一处即三端生效，并为 Linux 正式版与 Web 面板打下地基。
+
+---
+
 ## v1.0.3（2026-12-31）
 
 **推荐度：推荐所有用户升级（GitHub API 被限流或不可达时，检查更新与下载仍可工作）。**
